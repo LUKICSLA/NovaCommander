@@ -1,0 +1,163 @@
+# Nova Commander release via Velopack to GitHub Releases
+#   tag:    git tag v2.1.0 && git push origin v2.1.0
+#   manual: Actions -> Release -> Run workflow (tag is created automatically)
+# Output: Setup.exe, full + delta packages, releases.win.json
+name: Release
+
+on:
+  push:
+    tags: [ "v*.*.*" ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (e.g. 2.1.0 or 2.2.0-beta.1)"
+        required: true
+        type: string
+      prerelease:
+        description: "Pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  APP_ID: NovaCommander
+  APP_TITLE: Nova Commander
+  RUNTIME: win-x64
+  PROJECT: NovaCommander.csproj
+
+jobs:
+  release:
+    name: Build & publish
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # full history and tags for release notes
+
+      - name: Version
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}" }
+          $v = $raw.Trim().TrimStart('v', 'V')
+          if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$') {
+            throw "Invalid version '$raw' - expected e.g. 2.1.0 or 2.2.0-beta.1"
+          }
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and (git tag --list "v$v")) {
+            throw "Tag v$v already exists - choose a higher version."
+          }
+          $pre = ("${{ inputs.prerelease }}" -eq "true") -or $v.Contains('-')
+          "version=$v"                         >> $env:GITHUB_OUTPUT
+          "prerelease=$($pre.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "Version: $v  (pre-release: $pre)"
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Cache NuGet
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Install vpk (same version as the Velopack NuGet package)
+        shell: pwsh
+        run: |
+          $csproj = [xml](Get-Content $env:PROJECT)
+          $vpk = ($csproj.Project.ItemGroup.PackageReference | Where-Object { $_.Include -eq 'Velopack' }).Version
+          if (-not $vpk) { throw "$env:PROJECT has no Velopack PackageReference" }
+          Write-Host "vpk $vpk"
+          dotnet tool install -g vpk --version $vpk
+
+      - name: Publish (self-contained, ReadyToRun)
+        shell: pwsh
+        run: >
+          dotnet publish $env:PROJECT -c Release -r $env:RUNTIME --self-contained true
+          -p:Version=${{ steps.ver.outputs.version }} -p:PublishReadyToRun=true
+          -o publish
+
+      - name: Release notes
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $prev = git tag --list "v*" --sort=-v:refname | Where-Object { $_ -ne "v$v" } | Select-Object -First 1
+          $range = if ($prev) { "$prev..HEAD" } else { "HEAD" }
+          $log = git log $range --no-merges --pretty="format:- %s (%h)"
+          $intro = if ($prev) { "Changes since $prev`:" } else { "First release." }
+          @("## $env:APP_TITLE $v", "", $intro, "", ($log -join "`n")) | Set-Content release-notes.md -Encoding utf8
+          Get-Content release-notes.md
+
+      - name: Download previous release (for the delta package)
+        shell: pwsh
+        run: |
+          $dl = @("download", "github", "--repoUrl", "${{ github.server_url }}/${{ github.repository }}",
+                  "--token", "${{ secrets.GITHUB_TOKEN }}", "-o", "Releases")
+          if ("${{ steps.ver.outputs.prerelease }}" -eq "true") { $dl += "--pre" }
+          vpk @dl
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::notice::No previous release found - only a full package will be created."
+            exit 0
+          }
+
+      - name: Velopack pack
+        shell: pwsh
+        run: >
+          vpk pack
+          --packId $env:APP_ID
+          --packVersion ${{ steps.ver.outputs.version }}
+          --packDir publish
+          --mainExe NovaCommander.exe
+          --packTitle "$env:APP_TITLE"
+          --packAuthors "LUKICSLA"
+          --icon Assets/NovaCommander.ico
+          --releaseNotes release-notes.md
+          -o Releases
+
+      - name: Upload to GitHub Releases
+        shell: pwsh
+        run: |
+          $vpkArgs = @(
+            "upload", "github",
+            "--repoUrl", "${{ github.server_url }}/${{ github.repository }}",
+            "--token", "${{ secrets.GITHUB_TOKEN }}",
+            "--publish",
+            "--releaseName", "$env:APP_TITLE ${{ steps.ver.outputs.version }}",
+            "--tag", "v${{ steps.ver.outputs.version }}",
+            "--targetCommitish", "${{ github.sha }}"
+          )
+          if ("${{ steps.ver.outputs.prerelease }}" -eq "true") { $vpkArgs += "--pre" }
+          vpk @vpkArgs
+
+      - name: Artifacts (installer and packages)
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaCommander-${{ steps.ver.outputs.version }}
+          path: Releases/*
+          retention-days: 30
+
+      - name: Summary
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $files = Get-ChildItem Releases | Where-Object { $_.Name -like "*$v*" -or $_.Name -like "*Setup*" -or $_.Name -like "releases.*" }
+          @(
+            "### ✅ $env:APP_TITLE $v released",
+            "",
+            "[Open release](${{ github.server_url }}/${{ github.repository }}/releases/tag/v$v)",
+            "",
+            "| File | Size |", "|---|---|"
+          ) + ($files | ForEach-Object { "| $($_.Name) | $([math]::Round($_.Length / 1MB, 1)) MB |" }) |
+            Add-Content $env:GITHUB_STEP_SUMMARY

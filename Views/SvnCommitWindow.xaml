@@ -1,0 +1,97 @@
+<v:ToolWindow x:Class="NovaCommander.Views.SvnCommitWindow"
+              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              xmlns:v="clr-namespace:NovaCommander.Views"
+              Title="SVN Commit" Glyph="&#xE898;" Width="900" Height="680" MinWidth="640" MinHeight="460">
+    <Grid Margin="14,0,14,14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock x:Name="TargetText" Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis" Margin="2,0,0,10"/>
+
+        <Border Grid.Row="1" Style="{StaticResource Card}">
+            <StackPanel>
+                <DockPanel>
+                    <ComboBox x:Name="HistoryBox" DockPanel.Dock="Right" Width="220" SelectionChanged="OnHistory" ToolTip="Recent messages"/>
+                    <TextBlock Style="{StaticResource Label}" Text="Commit message" VerticalAlignment="Bottom"/>
+                </DockPanel>
+                <TextBox x:Name="MessageInput" Margin="0,6,0,0" Height="110" AcceptsReturn="True" TextWrapping="Wrap"
+                         VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" TextChanged="OnMessageChanged"/>
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="4" Margin="0,12,0,0">
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="10,6,10,6">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Content="All" Padding="10,4" Margin="0,0,4,0" Click="OnAll"/>
+                        <Button Content="None" Padding="10,4" Click="OnNone"/>
+                    </StackPanel>
+                    <CheckBox x:Name="UnversionedCheck" Content="Show unversioned files" Click="OnFilter" VerticalAlignment="Center"/>
+                </DockPanel>
+                <Grid>
+                    <ListView x:Name="Files" Style="{StaticResource ToolList}" MouseDoubleClick="OnDiff">
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Width="36">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding Checked, Mode=TwoWay}" Click="OnCheck"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="File" Width="520">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Relative}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"/>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="Status" Width="140">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock x:Name="T" Text="{Binding StateText}" FontWeight="SemiBold"/>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding State}" Value="Modified">
+                                                    <Setter TargetName="T" Property="Foreground" Value="{DynamicResource WarningBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding State}" Value="Added">
+                                                    <Setter TargetName="T" Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding State}" Value="Deleted">
+                                                    <Setter TargetName="T" Property="Foreground" Value="{DynamicResource ErrorBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding State}" Value="Missing">
+                                                    <Setter TargetName="T" Property="Foreground" Value="{DynamicResource ErrorBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding State}" Value="Conflicted">
+                                                    <Setter TargetName="T" Property="Foreground" Value="{DynamicResource ErrorBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding State}" Value="Unversioned">
+                                                    <Setter TargetName="T" Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+                    <TextBlock x:Name="LoadingText" Text="Looking for changes..." HorizontalAlignment="Center" VerticalAlignment="Center"
+                               Foreground="{DynamicResource TextSecondary}"/>
+                </Grid>
+            </DockPanel>
+        </Border>
+
+        <DockPanel Grid.Row="3" Margin="0,12,0,0">
+            <Button x:Name="CommitButton" DockPanel.Dock="Right" Style="{StaticResource AccentButton}" Content="Commit" MinWidth="120"
+                    Click="OnCommit" IsEnabled="False"/>
+            <TextBlock x:Name="StatusText" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}"
+                       Text="Double-click a file to compare it with BASE"/>
+        </DockPanel>
+    </Grid>
+</v:ToolWindow>

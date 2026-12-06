@@ -1,0 +1,275 @@
+<Window x:Class="NovaCommander.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:v="clr-namespace:NovaCommander.Views"
+        Title="Nova Commander" MinWidth="820" MinHeight="520"
+        Icon="pack://application:,,,/Assets/NovaCommander.ico"
+        WindowStyle="SingleBorderWindow" ResizeMode="CanResize"
+        Background="{DynamicResource WindowBackground}"
+        Foreground="{DynamicResource TextPrimary}"
+        FontFamily="{StaticResource UiFont}" FontSize="13"
+        TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="48" ResizeBorderThickness="6" GlassFrameThickness="0"
+                      CornerRadius="0" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+
+    <Window.Resources>
+        <v:InverseBoolToVisibilityConverter x:Key="InvBoolToVis"/>
+
+        <!-- Tab strip of one side -->
+        <DataTemplate x:Key="TabTemplate">
+            <Button Style="{StaticResource TabPill}" Tag="{Binding IsCurrentTab}"
+                    Command="{Binding DataContext.SelectTabCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                    CommandParameter="{Binding}" ToolTip="{Binding CurrentPath}">
+                <Button.InputBindings>
+                    <MouseBinding MouseAction="MiddleClick"
+                                  Command="{Binding DataContext.CloseTabCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                  CommandParameter="{Binding}"/>
+                </Button.InputBindings>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{Binding LocationGlyph}" FontFamily="{StaticResource IconFont}" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBlock Text="{Binding TabTitle}" MaxWidth="160" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12"/>
+                    <Button Style="{StaticResource IconButton}" Width="18" Height="18" FontSize="8" Margin="6,0,0,0" Content="&#xE8BB;"
+                            Command="{Binding DataContext.CloseTabCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                            CommandParameter="{Binding}" ToolTip="Close (Ctrl+W)"/>
+                </StackPanel>
+            </Button>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Grid x:Name="RootGrid">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="48"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- ================================================= Title bar -->
+        <Grid Margin="10,0,6,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <Button Style="{StaticResource IconButton}" Content="&#xE700;" FontSize="15" Width="36" Height="34" ToolTip="Menu - all commands (F9)"
+                    Command="{Binding MenuCommand}" WindowChrome.IsHitTestVisibleInChrome="True" Margin="0,0,6,0"/>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Image Source="pack://application:,,,/Assets/logo-64.png" Width="28" Height="28"
+                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                <TextBlock Margin="11,0,0,1" VerticalAlignment="Center" FontSize="15.5" FontWeight="SemiBold">
+                    <Run Text="Nova" Foreground="{DynamicResource AccentGradient}"/><Run Text=" Commander" Foreground="{DynamicResource TextPrimary}"/>
+                </TextBlock>
+            </StackPanel>
+
+            <!-- Command palette -->
+            <Button Grid.Column="2" HorizontalAlignment="Center" Width="340" Height="30" Cursor="Hand" Focusable="False"
+                    Command="{Binding PaletteCommand}" WindowChrome.IsHitTestVisibleInChrome="True">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="b" CornerRadius="9" Background="{DynamicResource InputBackground}" BorderBrush="{DynamicResource InputBorder}"
+                                BorderThickness="1" Padding="12,0">
+                            <DockPanel>
+                                <Border DockPanel.Dock="Right" CornerRadius="5" Padding="6,1" VerticalAlignment="Center"
+                                        BorderBrush="{DynamicResource InputBorder}" BorderThickness="1">
+                                    <TextBlock Text="Ctrl+Shift+P" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"/>
+                                </Border>
+                                <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextSecondary}" Margin="0,0,8,0"/>
+                                <TextBlock Text="Search commands..." VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}"/>
+                            </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource AccentGradient}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+
+            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                <!-- Available update (Velopack) -->
+                <Button Style="{StaticResource AccentButton}" Padding="12,4" Margin="0,0,10,0" Command="{Binding UpdateNowCommand}"
+                        WindowChrome.IsHitTestVisibleInChrome="True" Visibility="{Binding HasUpdate, Converter={StaticResource BoolToVis}}"
+                        ToolTip="Download and install the new version">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE896;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBlock VerticalAlignment="Center" FontSize="12">
+                            <Run Text="Update"/><Run Text=" "/><Run Text="{Binding UpdateVersion, Mode=OneWay}"/>
+                        </TextBlock>
+                    </StackPanel>
+                </Button>
+                <Button Style="{StaticResource IconButton}" Content="&#xE774;" ToolTip="Connect FTP / SFTP (Ctrl+N)"
+                        Command="{Binding ConnectCommand}" WindowChrome.IsHitTestVisibleInChrome="True"/>
+                <Button Style="{StaticResource IconButton}" Content="&#xE721;" ToolTip="Find files (Alt+F7)"
+                        Command="{Binding SearchCommand}" WindowChrome.IsHitTestVisibleInChrome="True"/>
+                <Button Style="{StaticResource IconButton}" Content="&#xE72C;" ToolTip="Refresh (Ctrl+R)"
+                        Command="{Binding RefreshCommand}" WindowChrome.IsHitTestVisibleInChrome="True"/>
+                <Button Style="{StaticResource IconButton}" Content="&#xE8AB;" ToolTip="Swap panels (Ctrl+U)"
+                        Command="{Binding SwapCommand}" WindowChrome.IsHitTestVisibleInChrome="True"/>
+                <Button Command="{Binding ToggleHiddenCommand}" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Hidden files (Ctrl+H)">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                            <Setter Property="Content" Value="&#xED1A;"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding ShowHidden}" Value="True">
+                                    <Setter Property="Content" Value="&#xE7B3;"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                </Button>
+                <Button Command="{Binding TerminalCommand}" Style="{StaticResource IconButton}" Content="&#xE756;"
+                        ToolTip="Terminal in the current folder (Ctrl+`)" WindowChrome.IsHitTestVisibleInChrome="True"/>
+
+                <Button Command="{Binding ToggleThemeCommand}" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Light / dark theme (Alt+T)"
+                        Cursor="Hand" Focusable="False" Margin="8,0,0,0">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border Width="58" Height="28" CornerRadius="14" Background="{DynamicResource ButtonBackground}"
+                                    BorderBrush="{DynamicResource PanelBorder}" BorderThickness="1">
+                                <Grid>
+                                    <Border x:Name="Knob" Width="22" Height="22" CornerRadius="11" Margin="2,0"
+                                            HorizontalAlignment="Left" Background="{DynamicResource AccentGradient}">
+                                        <TextBlock x:Name="Glyph" Text="&#xE706;" FontFamily="{StaticResource IconFont}" FontSize="11"
+                                                   Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                </Grid>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsDark}" Value="True">
+                                    <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+                                    <Setter TargetName="Glyph" Property="Text" Value="&#xE708;"/>
+                                </DataTrigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </StackPanel>
+
+            <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Style="{StaticResource TitleBarButton}" Content="&#xE921;" Click="OnMinimize" WindowChrome.IsHitTestVisibleInChrome="True"/>
+                <Button x:Name="MaxButton" Style="{StaticResource TitleBarButton}" Content="&#xE922;" Click="OnMaximize" WindowChrome.IsHitTestVisibleInChrome="True"/>
+                <Button Style="{StaticResource CloseButton}" Content="&#xE8BB;" Click="OnClose" WindowChrome.IsHitTestVisibleInChrome="True"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- ================================================= Two panels with tabs -->
+        <Grid Grid.Row="1" Margin="12,0,12,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="300"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*" MinWidth="300"/>
+            </Grid.ColumnDefinitions>
+
+            <DockPanel>
+                <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding LeftSide.Tabs}" ItemTemplate="{StaticResource TabTemplate}" Margin="6,0,0,0"
+                              Visibility="{Binding LeftSide.ShowTabs, Converter={StaticResource BoolToVis}}" Focusable="False">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+                <v:FilePanel x:Name="LeftPanel" DataContext="{Binding Left}"/>
+            </DockPanel>
+
+            <GridSplitter Grid.Column="1" Width="10" HorizontalAlignment="Stretch" ResizeBehavior="PreviousAndNext" Cursor="SizeWE"/>
+
+            <DockPanel Grid.Column="2">
+                <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding RightSide.Tabs}" ItemTemplate="{StaticResource TabTemplate}" Margin="6,0,0,0"
+                              Visibility="{Binding RightSide.ShowTabs, Converter={StaticResource BoolToVis}}" Focusable="False">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+                <v:FilePanel x:Name="RightPanel" DataContext="{Binding Right}"/>
+            </DockPanel>
+        </Grid>
+
+        <!-- ================================================= Running operations -->
+        <ItemsControl Grid.Row="2" Margin="12,0,12,8" ItemsSource="{Binding Jobs}" Focusable="False"
+                      Visibility="{Binding HasJobs, Converter={StaticResource BoolToVis}}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <Border Background="{DynamicResource PanelBackground}" BorderBrush="{DynamicResource PanelBorder}" BorderThickness="1"
+                            CornerRadius="12" Padding="14,10" Margin="0,0,0,6">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Width="34" Height="34" CornerRadius="10" Background="{DynamicResource AccentGradient}" VerticalAlignment="Center">
+                                <TextBlock x:Name="KindGlyph" Text="&#xE8C8;" FontFamily="{StaticResource IconFont}" FontSize="15" Foreground="White"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Detail}" Foreground="{DynamicResource TextSecondary}" FontSize="12" Margin="12,0,0,0"/>
+                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                </DockPanel>
+                                <ProgressBar Value="{Binding Progress, Mode=OneWay}" IsIndeterminate="{Binding IsIndeterminate, Mode=OneWay}" Margin="0,8,0,6"/>
+                                <TextBlock x:Name="StatusLine" Text="{Binding Status}" Foreground="{DynamicResource TextSecondary}" FontSize="12"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Style="{StaticResource IconButton}" Content="&#xE7BA;" ToolTip="Show errors"
+                                        Command="{Binding DataContext.ShowJobErrorsCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        CommandParameter="{Binding}" Visibility="{Binding HasErrors, Converter={StaticResource BoolToVis}}"/>
+                                <Button Style="{StaticResource IconButton}" Content="&#xE711;" ToolTip="Cancel" Command="{Binding CancelCommand}"
+                                        Visibility="{Binding IsDone, Converter={StaticResource InvBoolToVis}}"/>
+                                <Button Style="{StaticResource IconButton}" Content="&#xE8BB;" ToolTip="Close"
+                                        Command="{Binding DataContext.DismissJobCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        CommandParameter="{Binding}" Visibility="{Binding IsDone, Converter={StaticResource BoolToVis}}"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding Kind}" Value="Move">
+                            <Setter TargetName="KindGlyph" Property="Text" Value="&#xE8DE;"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Kind}" Value="Delete">
+                            <Setter TargetName="KindGlyph" Property="Text" Value="&#xE74D;"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding HasErrors}" Value="True">
+                            <Setter TargetName="StatusLine" Property="Foreground" Value="{DynamicResource ErrorBrush}"/>
+                        </DataTrigger>
+                    </DataTemplate.Triggers>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <!-- ================================================= Command line -->
+        <Border Grid.Row="3" Margin="12,0,12,8" CornerRadius="10" Background="{DynamicResource PanelBackground}"
+                BorderBrush="{DynamicResource PanelBorder}" BorderThickness="1" Padding="12,0,4,0">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="12"
+                           MaxWidth="420" TextTrimming="CharacterEllipsis" Margin="0,0,6,0">
+                    <Run Text="{Binding Active.CurrentPath, Mode=OneWay}"/><Run Text=" ›" Foreground="{DynamicResource AccentBrush}" FontWeight="Bold"/>
+                </TextBlock>
+                <TextBox x:Name="CommandBox" Text="{Binding CommandText, UpdateSourceTrigger=PropertyChanged}" BorderThickness="0" Background="Transparent"
+                         FontFamily="{StaticResource MonoFont}" FontSize="12.5" Padding="2,7" PreviewKeyDown="OnCommandKey"
+                         ToolTip="Command (Enter = cmd /k, Shift+Enter = cmd /c, cd path = change folder) • Ctrl+Enter inserts the file name"/>
+            </DockPanel>
+        </Border>
+
+        <!-- ================================================= Function keys -->
+        <UniformGrid Grid.Row="4" Rows="1" Margin="9,0,9,10">
+            <Button Style="{StaticResource FKeyButton}" Tag="F2" Content="Rename" Command="{Binding RenameCommand}"/>
+            <Button Style="{StaticResource FKeyButton}" Tag="F3" Content="View" Command="{Binding ViewCommand}"/>
+            <Button Style="{StaticResource FKeyButton}" Tag="F4" Content="Edit" Command="{Binding EditCommand}"/>
+            <Button Style="{StaticResource FKeyButton}" Tag="F5" Content="Copy" Command="{Binding CopyCommand}"/>
+            <Button Style="{StaticResource FKeyButton}" Tag="F6" Content="Move" Command="{Binding MoveCommand}"/>
+            <Button Style="{StaticResource FKeyButton}" Tag="F7" Content="New folder" Command="{Binding MkDirCommand}"/>
+            <Button Style="{StaticResource FKeyButton}" Tag="F8" Content="Delete" Command="{Binding DeleteCommand}"/>
+            <Button Style="{StaticResource FKeyButton}" Tag="F9" Content="Menu" Command="{Binding MenuCommand}"/>
+        </UniformGrid>
+    </Grid>
+</Window>
