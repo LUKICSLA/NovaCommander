@@ -48,7 +48,7 @@
                         <TextBox x:Name="RamBufferBox" Width="100" HorizontalAlignment="Left"
                                  IsEnabled="{Binding IsChecked, ElementName=RamBufferCheck}"/>
                         <TextBlock Margin="0,4,0,0" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"
-                                   Text="The file is read into memory in large blocks and written from there. Between two drives reading and writing run at the same time; on the same drive the buffer is filled first and then written, so the disk does not jump back and forth. Helps most with hard drives, USB drives and copies within one disk. Moves within one drive stay instant renames."/>
+                                   Text="The file is read into memory in large blocks and written from there. Reading and writing run at the same time; within one hard drive (also between two of its partitions) the buffer is filled first and then written, so the disk does not seek back and forth. The copy progress shows how full the buffer is. The copy cannot be faster than the slower of the two drives; it helps most within one hard drive. Moves within one drive stay instant renames."/>
                         <TextBlock Style="{StaticResource Label}" Text="Update source (GitHub repository or a URL / folder with releases.win.json)" Margin="0,16,0,4"/>
                         <TextBox x:Name="FeedBox"/>
                         <TextBlock x:Name="PortableText" Margin="0,16,0,0" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>

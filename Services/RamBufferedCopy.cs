@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Microsoft.Win32.SafeHandles;
+using NovaCommander.Native;
 
 namespace NovaCommander.Services;
 
@@ -9,7 +10,8 @@ namespace NovaCommander.Services;
 /// Copies a large file through a block of RAM: the source is read in big sequential blocks
 /// into memory and written to the target from there.
 /// - different drives: reading and writing run at the same time, the reader stays up to the whole buffer ahead
-/// - same drive: the buffer is filled first and then flushed, so the disk does not jump between reading and writing
+/// - same hard drive (also two partitions of it): the buffer is filled first and then flushed,
+///   so the disk does not seek between reading and writing; SSDs always read and write at once
 /// Blocks are sector-aligned, so files &gt;= 256 MB can bypass the Windows cache (like COPY_FILE_NO_BUFFERING).
 /// </summary>
 internal static class RamBufferedCopy
@@ -57,11 +59,12 @@ internal static class RamBufferedCopy
     /// <summary>
     /// Copies <paramref name="src"/> to <paramref name="dst"/> (overwrites), keeps timestamps and basic attributes.
     /// <paramref name="progress"/> gets half of each block when it is read and the other half when it is written;
-    /// it may be called from two threads at once.
+    /// it may be called from two threads at once. The job shows how much of the buffer is filled.
     /// </summary>
-    public static async Task CopyAsync(string src, string dst, long len, long bufferBytes, bool sameDrive, bool unbuffered,
-        Action<long> progress, Func<CancellationToken, Task> pausePoint, CancellationToken ct)
+    public static async Task CopyAsync(FileJob job, string src, string dst, long len, long bufferBytes, bool sameHardDisk, bool unbuffered,
+        Action<long> progress, CancellationToken ct)
     {
+        Func<CancellationToken, Task> pausePoint = job.PausePointAsync;
         var attrs = File.GetAttributes(src);
         var created = File.GetCreationTimeUtc(src);
         var written = File.GetLastWriteTimeUtc(src);
@@ -69,6 +72,11 @@ internal static class RamBufferedCopy
 
         int count = (int)Math.Max(1, (Math.Min(bufferBytes, len) + BlockSize - 1) / BlockSize);
         var blocks = new List<Block>(count);
+        Interlocked.Exchange(ref job.RamBuffered, 0);
+        job.RamMode = sameHardDisk
+            ? "same hard drive: fill RAM, then write"
+            : $"{DiskInfo.Describe(src)} -> {DiskInfo.Describe(dst)}: read and write at once";
+        Interlocked.Exchange(ref job.RamCapacity, (long)count * BlockSize);
         try
         {
             for (int i = 0; i < count; i++) blocks.Add(Rent());
@@ -78,10 +86,14 @@ internal static class RamBufferedCopy
             {
                 var writer = new Writer(output, outNoBuf);
 
-                if (sameDrive)
-                    await FillThenFlushAsync(input, inNoBuf, writer, blocks, len, progress, pausePoint, ct).ConfigureAwait(false);
+                // read/write counters for the "RAM x / y" display
+                Action<long> onRead = n => { Interlocked.Add(ref job.RamBuffered, n); progress(n / 2); };
+                Action<long> onWritten = n => { Interlocked.Add(ref job.RamBuffered, -n); progress(n - n / 2); };
+
+                if (sameHardDisk)
+                    await FillThenFlushAsync(input, inNoBuf, writer, blocks, len, onRead, onWritten, pausePoint, ct).ConfigureAwait(false);
                 else
-                    await PipelineAsync(input, inNoBuf, writer, blocks, len, progress, pausePoint, ct).ConfigureAwait(false);
+                    await PipelineAsync(input, inNoBuf, writer, blocks, len, onRead, onWritten, pausePoint, ct).ConfigureAwait(false);
 
                 output.Dispose(); // close before the cached handle writes the last partial sector
                 writer.WriteTail(dst);
@@ -96,13 +108,15 @@ internal static class RamBufferedCopy
         }
         finally
         {
+            Interlocked.Exchange(ref job.RamCapacity, 0);
+            Interlocked.Exchange(ref job.RamBuffered, 0);
             Return(blocks);
         }
     }
 
     // ------------------------------------------------------------------ same drive: fill RAM, then write it all
     private static async Task FillThenFlushAsync(SafeFileHandle input, bool inNoBuf, Writer writer, List<Block> blocks, long len,
-        Action<long> progress, Func<CancellationToken, Task> pausePoint, CancellationToken ct)
+        Action<long> onRead, Action<long> onWritten, Func<CancellationToken, Task> pausePoint, CancellationToken ct)
     {
         long pos = 0;
         bool eof = false;
@@ -117,7 +131,7 @@ internal static class RamBufferedCopy
                 b.Length = Fill(input, b, pos, len, inNoBuf);
                 if (b.Length == 0) { eof = true; break; }
                 pos += b.Length;
-                progress(b.Length / 2);
+                onRead(b.Length);
                 filled++;
                 if (b.Length < BlockSize) { eof = true; break; }
             }
@@ -127,14 +141,14 @@ internal static class RamBufferedCopy
                 await pausePoint(ct).ConfigureAwait(false);
                 var b = blocks[i];
                 writer.Write(b);
-                progress(b.Length - b.Length / 2);
+                onWritten(b.Length);
             }
         }
     }
 
     // ------------------------------------------------------------------ different drives: read and write at the same time
     private static async Task PipelineAsync(SafeFileHandle input, bool inNoBuf, Writer writer, List<Block> blocks, long len,
-        Action<long> progress, Func<CancellationToken, Task> pausePoint, CancellationToken ct)
+        Action<long> onRead, Action<long> onWritten, Func<CancellationToken, Task> pausePoint, CancellationToken ct)
     {
         var free = Channel.CreateUnbounded<Block>();
         var full = Channel.CreateUnbounded<Block>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
@@ -155,7 +169,7 @@ internal static class RamBufferedCopy
                     b.Length = Fill(input, b, pos, len, inNoBuf);
                     if (b.Length == 0) break; // the file got shorter
                     pos += b.Length;
-                    progress(b.Length / 2);
+                    onRead(b.Length);
                     full.Writer.TryWrite(b);
                     if (b.Length < BlockSize) break;
                 }
@@ -170,7 +184,7 @@ internal static class RamBufferedCopy
             {
                 await pausePoint(token).ConfigureAwait(false);
                 writer.Write(b);
-                progress(b.Length - b.Length / 2);
+                onWritten(b.Length);
                 free.Writer.TryWrite(b);
             }
             await reader.ConfigureAwait(false);

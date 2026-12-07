@@ -32,6 +32,10 @@ public sealed class FileJob : ObservableObject
     internal long FilesDone;
     internal long TotalFiles;
     internal volatile string Phase = "Preparing...";
+    /// <summary>RAM copy of a large file: bytes read and not yet written / buffer size (0 = not used)</summary>
+    internal long RamBuffered;
+    internal long RamCapacity;
+    internal volatile string RamMode = "";
 
     private readonly Stopwatch _sw = new();
     private long _lastBytes;
@@ -125,6 +129,12 @@ public sealed class FileJob : ObservableObject
 
         string eta = _speed > 1 && total > done ? Format.Eta(TimeSpan.FromSeconds((total - done) / _speed)) : "";
         Detail = _speed > 1 ? $"{Format.Speed(_speed)}{(eta.Length > 0 ? "  •  " + eta + " left" : "")}" : "";
+        long cap = Interlocked.Read(ref RamCapacity);
+        if (cap > 0)
+        {
+            string ram = $"RAM {Format.Size(Math.Max(0, Interlocked.Read(ref RamBuffered)))} / {Format.Size(cap)}  •  {RamMode}";
+            Detail = Detail.Length > 0 ? Detail + "  •  " + ram : ram;
+        }
     }
 
     public void Complete(bool cancelled)
