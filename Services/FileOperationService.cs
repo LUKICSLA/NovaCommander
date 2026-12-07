@@ -194,7 +194,7 @@ public sealed partial class FileOperationService
                 long copied = 0;
                 try
                 {
-                    await RamBufferedCopy.CopyAsync(job, src, dst, len, ramBytes, DiskInfo.SameHardDisk(src, dst), len >= NoBufferLimit,
+                    await RamBufferedCopy.CopyAsync(job, src, dst, len, ramBytes, PhysicalDisk.SameHardDisk(src, dst), len >= NoBufferLimit,
                         n => { Interlocked.Add(ref copied, n); Account(n); }, ct).ConfigureAwait(false);
                 }
                 catch

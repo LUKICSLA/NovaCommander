@@ -5,7 +5,7 @@ using Microsoft.Win32.SafeHandles;
 namespace NovaCommander.Native;
 
 /// <summary>Which physical disk a path is on and whether it is a spinning hard drive</summary>
-internal static class DiskInfo
+internal static class PhysicalDisk
 {
     /// <param name="Id">device type + device number; the same for all partitions of one disk</param>
     /// <param name="SeekPenalty">true = hard drive, false = SSD, null = unknown</param>

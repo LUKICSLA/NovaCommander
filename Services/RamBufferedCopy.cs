@@ -75,7 +75,7 @@ internal static class RamBufferedCopy
         Interlocked.Exchange(ref job.RamBuffered, 0);
         job.RamMode = sameHardDisk
             ? "same hard drive: fill RAM, then write"
-            : $"{DiskInfo.Describe(src)} -> {DiskInfo.Describe(dst)}: read and write at once";
+            : $"{PhysicalDisk.Describe(src)} -> {PhysicalDisk.Describe(dst)}: read and write at once";
         Interlocked.Exchange(ref job.RamCapacity, (long)count * BlockSize);
         try
         {
