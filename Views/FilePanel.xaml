@@ -7,6 +7,7 @@
         <v:PathOnDriveConverter x:Key="OnDrive"/>
         <v:EmptyStringToVisibilityConverter x:Key="EmptyToVis"/>
         <v:NotEmptyToVisibilityConverter x:Key="NotEmptyToVis"/>
+        <v:LabelBrushConverter x:Key="LabelBrush"/>
     </UserControl.Resources>
 
     <Border x:Name="Card" CornerRadius="14" Background="{DynamicResource PanelBackground}" BorderThickness="1.5">
@@ -79,6 +80,23 @@
                 <Button Grid.Column="1" Style="{StaticResource IconButton}" Content="&#xE72A;" Command="{Binding ForwardCommand}" ToolTip="Forward (Alt+Right)"/>
                 <Button Grid.Column="2" Style="{StaticResource IconButton}" Content="&#xE74A;" Command="{Binding UpCommand}" ToolTip="Up one level (Backspace)" Margin="0,0,6,0"/>
 
+                <!-- search mode: replaces the path and filter boxes -->
+                <Grid Grid.Column="3" Grid.ColumnSpan="2" Panel.ZIndex="1"
+                      Visibility="{Binding IsSearchMode, Converter={StaticResource BoolToVis}}">
+                    <TextBox x:Name="SearchBox" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="30,5,190,5"
+                             FontSize="12.5" PreviewKeyDown="OnSearchKey" ToolTip="Search all files by name - same syntax as Instant Search (*.pdf, ext:, size:, modified:)"/>
+                    <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="12" Margin="10,0,0,0"
+                               VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{DynamicResource AccentBrush}"/>
+                    <TextBlock Text="Search all drives..." Margin="31,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" FontSize="12.5"
+                               Foreground="{DynamicResource TextSecondary}"
+                               Visibility="{Binding Text, ElementName=SearchBox, Converter={StaticResource EmptyToVis}}"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,6,0">
+                        <CheckBox Content="This folder only" IsChecked="{Binding SearchHere}" VerticalAlignment="Center" Margin="0,0,8,0"
+                                  ToolTip="{Binding SearchFolder}" Focusable="False"/>
+                        <Button Style="{StaticResource IconButton}" Content="&#xE711;" Click="OnEndSearch" ToolTip="Close search (Esc)" Focusable="False"/>
+                    </StackPanel>
+                </Grid>
+
                 <Grid Grid.Column="3">
                     <TextBox x:Name="PathBox" Text="{Binding PathInput, UpdateSourceTrigger=PropertyChanged}" Padding="30,5,8,5"
                              FontSize="12.5" KeyDown="OnPathKeyDown" GotKeyboardFocus="OnPathFocus"
@@ -120,6 +138,8 @@
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal" Margin="4,0,0,0">
                                         <Image Source="{Binding Icon}" Width="16" Height="16" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                                        <Ellipse Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center" Fill="{Binding Label, Converter={StaticResource LabelBrush}}"
+                                                 Visibility="{Binding Label, Converter={StaticResource NotEmptyToVis}}" ToolTip="{Binding Label}"/>
                                         <TextBlock x:Name="N" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <DataTemplate.Triggers>
@@ -132,7 +152,7 @@
                         </GridViewColumn>
                         <GridViewColumn x:Name="SvnColumn" Width="0">
                             <GridViewColumn.Header>
-                                <GridViewColumnHeader Content="SVN" ToolTip="SVN working copy status"/>
+                                <GridViewColumnHeader Content="VCS" ToolTip="SVN or Git status: M modified, A added, D deleted, ? not tracked, C conflict"/>
                             </GridViewColumn.Header>
                             <GridViewColumn.CellTemplate>
                                 <DataTemplate>
@@ -168,6 +188,16 @@
                                             <Setter TargetName="S" Property="Foreground" Value="{DynamicResource AccentBrush}"/>
                                         </DataTrigger>
                                     </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </GridViewColumn.CellTemplate>
+                        </GridViewColumn>
+                        <GridViewColumn x:Name="FolderColumn" Width="0">
+                            <GridViewColumn.Header>
+                                <GridViewColumnHeader Content="Folder"/>
+                            </GridViewColumn.Header>
+                            <GridViewColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Folder}" Opacity="0.6" TextTrimming="CharacterEllipsis" ToolTip="{Binding Folder}"/>
                                 </DataTemplate>
                             </GridViewColumn.CellTemplate>
                         </GridViewColumn>
@@ -216,6 +246,8 @@
 
                 <ListView.ContextMenu>
                     <ContextMenu>
+                        <MenuItem Header="More options (Windows menu)" Tag="&#xE712;" InputGestureText="Shift+F10" Command="{Binding Main.ShellMenuCommand}"/>
+                        <Separator/>
                         <MenuItem Header="Open" Tag="&#xE8E5;" InputGestureText="Enter" Command="{Binding Main.OpenCommand}"/>
                         <MenuItem Header="Quick view" Tag="&#xE890;" InputGestureText="F3" Command="{Binding Main.ViewCommand}"/>
                         <MenuItem Header="Edit" Tag="&#xE70F;" InputGestureText="F4" Command="{Binding Main.EditCommand}"/>
@@ -225,6 +257,7 @@
                         <MenuItem Header="Rename" Tag="&#xE8AC;" InputGestureText="F2" Command="{Binding Main.RenameCommand}"/>
                         <MenuItem Header="Multi-rename" Tag="&#xE8AC;" InputGestureText="Ctrl+M" Command="{Binding Main.MultiRenameCommand}"/>
                         <MenuItem Header="Delete" Tag="&#xE74D;" InputGestureText="F8" Command="{Binding Main.DeleteCommand}"/>
+                        <MenuItem Header="Add to shelf" Tag="&#xE7BF;" InputGestureText="Alt+S" Command="{Binding Main.AddToShelfCommand}"/>
                         <Separator/>
                         <MenuItem Header="Pack..." Tag="&#xF012;" InputGestureText="Alt+F5" Command="{Binding Main.PackCommand}"/>
                         <MenuItem Header="Extract..." Tag="&#xF012;" InputGestureText="Alt+F9" Command="{Binding Main.UnpackCommand}"/>
@@ -239,7 +272,7 @@
                         <MenuItem Header="Combine files (.001)" Tag="&#xE8C5;" Command="{Binding Main.CombineCommand}"/>
                         <MenuItem Header="Secure delete..." Tag="&#xE7BA;" InputGestureText="Alt+Del" Command="{Binding Main.WipeCommand}"/>
                         <Separator/>
-                        <Separator Visibility="{Binding IsSvn, Converter={StaticResource BoolToVis}}"/>
+                        <Separator Visibility="{Binding HasVcs, Converter={StaticResource BoolToVis}}"/>
                         <MenuItem Header="SVN Update" Tag="&#xE896;" InputGestureText="Ctrl+Shift+U" Command="{Binding Main.SvnUpdateCommand}"
                                   Visibility="{Binding IsSvn, Converter={StaticResource BoolToVis}}"/>
                         <MenuItem Header="SVN Commit..." Tag="&#xE898;" InputGestureText="Ctrl+Shift+K" Command="{Binding Main.SvnCommitCommand}"
@@ -256,6 +289,18 @@
                                   Visibility="{Binding IsSvn, Converter={StaticResource BoolToVis}}"/>
                         <MenuItem Header="SVN Mark resolved" Tag="&#xE73E;" Command="{Binding Main.SvnResolveCommand}"
                                   Visibility="{Binding IsSvn, Converter={StaticResource BoolToVis}}"/>
+                        <MenuItem Header="Git: changed files" Tag="&#xE8AD;" InputGestureText="Ctrl+Alt+G" Command="{Binding Main.GitChangesCommand}"
+                                  Visibility="{Binding IsGit, Converter={StaticResource BoolToVis}}"/>
+                        <MenuItem Header="Git: compare with last commit" Tag="&#xE9D5;" InputGestureText="Ctrl+Alt+D" Command="{Binding Main.GitDiffCommand}"
+                                  Visibility="{Binding IsGit, Converter={StaticResource BoolToVis}}"/>
+                        <MenuItem Header="Git: stage" Tag="&#xE710;" Command="{Binding Main.GitStageCommand}"
+                                  Visibility="{Binding IsGit, Converter={StaticResource BoolToVis}}"/>
+                        <MenuItem Header="Git: discard changes" Tag="&#xE7A7;" Command="{Binding Main.GitRestoreCommand}"
+                                  Visibility="{Binding IsGit, Converter={StaticResource BoolToVis}}"/>
+                        <MenuItem Header="Git: commit..." Tag="&#xE898;" InputGestureText="Ctrl+Shift+K" Command="{Binding Main.GitCommitCommand}"
+                                  Visibility="{Binding IsGit, Converter={StaticResource BoolToVis}}"/>
+                        <MenuItem Header="Git: pull" Tag="&#xE896;" InputGestureText="Ctrl+Shift+U" Command="{Binding Main.GitPullCommand}"
+                                  Visibility="{Binding IsGit, Converter={StaticResource BoolToVis}}"/>
                         <Separator/>
                         <MenuItem Header="Copy path" Tag="&#xE71B;" InputGestureText="Ctrl+Shift+C" Command="{Binding Main.CopyPathCommand}"/>
                         <MenuItem Header="Show in File Explorer" Tag="&#xEC50;" Command="{Binding Main.ExplorerCommand}"/>
@@ -265,17 +310,76 @@
                 </ListView.ContextMenu>
             </ListView>
 
+            <!-- ===== Thumbnails view (rows of tiles, virtualized per row) ===== -->
+            <ListBox x:Name="Thumbs" Grid.Row="3" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
+                     Padding="6,4" FocusVisualStyle="{x:Null}" KeyboardNavigation.DirectionalNavigation="None"
+                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                     VirtualizingPanel.ScrollUnit="Pixel" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     PreviewKeyDown="OnThumbKey" SizeChanged="OnThumbsSizeChanged" ContextMenu="{Binding ContextMenu, ElementName=List}">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="Focusable" Value="False"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <ContentPresenter/>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <ItemsControl ItemsSource="{Binding}" Focusable="False">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="Tile" Width="132" Height="150" Margin="3" CornerRadius="10" Padding="6" Background="Transparent"
+                                            BorderThickness="1.5" BorderBrush="Transparent" Loaded="OnTileLoaded"
+                                            MouseLeftButtonDown="OnTileMouseDown" ToolTip="{Binding Name}">
+                                        <DockPanel>
+                                            <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0" HorizontalAlignment="Center">
+                                                <Ellipse DockPanel.Dock="Left" Width="8" Height="8" Margin="0,0,5,0" VerticalAlignment="Center"
+                                                         Fill="{Binding Label, Converter={StaticResource LabelBrush}}"
+                                                         Visibility="{Binding Label, Converter={StaticResource NotEmptyToVis}}"/>
+                                                <TextBlock x:Name="TileName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontSize="12"/>
+                                            </DockPanel>
+                                            <Image Source="{Binding Preview}" Stretch="Uniform" MaxWidth="118" MaxHeight="102"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                        </DockPanel>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding IsMarked}" Value="True">
+                                            <Setter TargetName="Tile" Property="Background" Value="{DynamicResource SelectionInactive}"/>
+                                            <Setter TargetName="TileName" Property="Foreground" Value="{DynamicResource MarkedBrush}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsCursor}" Value="True">
+                                            <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource AccentGradient}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsDirectory}" Value="True">
+                                            <Setter TargetName="TileName" Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+
             <!-- ===== Status bar ===== -->
             <DockPanel Grid.Row="4" Margin="16,6,16,10">
                 <TextBlock DockPanel.Dock="Right" Text="{Binding Notice}" Foreground="{DynamicResource MarkedBrush}" FontSize="11.5"
                            Margin="12,0,0,0" TextTrimming="CharacterEllipsis" MaxWidth="320"
                            Visibility="{Binding Notice, Converter={StaticResource NotEmptyToVis}}"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0"
-                            Visibility="{Binding IsSvn, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="&#xE8D7;" FontFamily="{StaticResource IconFont}" FontSize="11" Foreground="{DynamicResource AccentBrush}"
+                            Visibility="{Binding HasVcs, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="{Binding VcsGlyph}" FontFamily="{StaticResource IconFont}" FontSize="11" Foreground="{DynamicResource AccentBrush}"
                                VerticalAlignment="Center" Margin="0,0,5,0"/>
                     <TextBlock Text="{Binding SvnText}" Foreground="{DynamicResource TextSecondary}" FontSize="11.5" MaxWidth="300"
-                               TextTrimming="CharacterEllipsis" ToolTip="{Binding WcRoot}"/>
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding VcsRoot}"/>
                 </StackPanel>
                 <TextBlock Text="{Binding StatusText}" Foreground="{DynamicResource TextSecondary}" FontSize="11.5" TextTrimming="CharacterEllipsis"/>
             </DockPanel>

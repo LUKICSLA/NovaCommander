@@ -18,6 +18,29 @@ public sealed class PathOnDriveConverter : IMultiValueConverter
         => throw new NotSupportedException();
 }
 
+/// <summary>Color label name -> brush for the dot next to the name</summary>
+public sealed class LabelBrushConverter : IValueConverter
+{
+    private static readonly Dictionary<string, System.Windows.Media.Brush> Brushes = new(StringComparer.OrdinalIgnoreCase);
+
+    public object? Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (value is not string name || name.Length == 0) return null;
+        if (Brushes.TryGetValue(name, out var b)) return b;
+        string hex = name.ToLowerInvariant() switch
+        {
+            "red" => "#EF4444", "orange" => "#F97316", "yellow" => "#EAB308", "green" => "#22C55E",
+            "blue" => "#3B82F6", "purple" => "#A855F7", _ => "#9CA3AF"
+        };
+        var brush = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex));
+        brush.Freeze();
+        return Brushes[name] = brush;
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
 public sealed class InverseBoolToVisibilityConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)

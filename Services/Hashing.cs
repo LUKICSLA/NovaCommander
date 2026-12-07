@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Security.Cryptography;
@@ -81,6 +82,37 @@ public static class Hashing
             return h.FinishValue();
         }
         finally { System.Buffers.ArrayPool<byte>.Shared.Return(buf); }
+    }
+
+    /// <summary>xxHash64 read straight from disk, bypassing the cache (falls back to a cached read)</summary>
+    public static unsafe ulong XxHashFileUncached(string path, CancellationToken ct)
+    {
+        const FileOptions NoBuffering = (FileOptions)0x20000000; // FILE_FLAG_NO_BUFFERING
+        const int Size = 1 << 20; // multiple of any sector size
+        SafeFileHandle handle;
+        try { handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, NoBuffering | FileOptions.SequentialScan); }
+        catch { return XxHashFile(path, ct); }
+
+        void* mem = System.Runtime.InteropServices.NativeMemory.AlignedAlloc(Size, 4096);
+        try
+        {
+            using (handle)
+            {
+                var h = new XxHash64Hasher();
+                var buf = new Span<byte>(mem, Size);
+                long offset = 0;
+                int n;
+                while ((n = RandomAccess.Read(handle, buf, offset)) > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    h.Append(buf[..n]);
+                    offset += n;
+                }
+                return h.FinishValue();
+            }
+        }
+        catch (IOException) { return XxHashFile(path, ct); } // device without unbuffered support
+        finally { System.Runtime.InteropServices.NativeMemory.AlignedFree(mem); }
     }
 }
 

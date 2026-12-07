@@ -21,13 +21,14 @@ public sealed partial class FileOperationService
     public delegate Task<ConflictChoice> ConflictResolver(string source, string target);
 
     // ======================================================================= COPY / MOVE
-    public Task CopyOrMoveAsync(FileJob job, IReadOnlyList<string> sources, string destDir, bool move, ConflictResolver resolver)
+    public Task CopyOrMoveAsync(FileJob job, IReadOnlyList<string> sources, string destDir, bool move, ConflictResolver resolver,
+        bool verify = false)
         => Task.Run(async () =>
         {
             var ct = job.Cts.Token;
             try
             {
-                await RunCopyAsync(job, sources, destDir, move, resolver, ct).ConfigureAwait(false);
+                await RunCopyAsync(job, sources, destDir, move, resolver, verify, ct).ConfigureAwait(false);
                 job.Complete(cancelled: false);
             }
             catch (OperationCanceledException) { job.Complete(cancelled: true); }
@@ -41,8 +42,9 @@ public sealed partial class FileOperationService
     }
 
     private async Task RunCopyAsync(FileJob job, IReadOnlyList<string> sources, string destDir, bool move,
-        ConflictResolver resolver, CancellationToken ct)
+        ConflictResolver resolver, bool verify, CancellationToken ct)
     {
+        long weight = verify ? 2 : 1;
         job.Phase = "Scanning files...";
         var files = new List<(string Src, string Dst, long Len)>(1024);
         var dirs = new List<string>();
@@ -103,7 +105,7 @@ public sealed partial class FileOperationService
                     else
                     {
                         files.Add((e.FullPath, target, e.Length));
-                        job.TotalBytes += e.Length;
+                        job.TotalBytes += e.Length * weight;
                         job.TotalFiles++;
                     }
                 }
@@ -113,7 +115,7 @@ public sealed partial class FileOperationService
             {
                 long len = new FileInfo(src).Length;
                 files.Add((src, dst, len));
-                job.TotalBytes += len;
+                job.TotalBytes += len * weight;
                 job.TotalFiles++;
             }
         }
@@ -127,7 +129,7 @@ public sealed partial class FileOperationService
             catch (Exception ex) { job.AddError($"{d}: {ex.Message}"); }
         }
 
-        job.Phase = move ? "Moving..." : "Copying...";
+        job.Phase = (move ? "Moving" : "Copying") + (verify ? " and verifying..." : "...");
 
         // --- Small files in parallel ---
         var small = files.Where(f => f.Len < SmallFileLimit).ToList();
@@ -135,14 +137,14 @@ public sealed partial class FileOperationService
 
         await Parallel.ForEachAsync(small,
             new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = ct },
-            async (f, token) => await CopyOneAsync(job, f.Src, f.Dst, f.Len, move, false, conflicts, resolver, token).ConfigureAwait(false))
+            async (f, token) => await CopyOneAsync(job, f.Src, f.Dst, f.Len, move, false, conflicts, resolver, token, verify).ConfigureAwait(false))
             .ConfigureAwait(false);
 
         // --- Large files sequentially (a sequential stream is fastest for the disk) ---
         foreach (var f in large)
         {
             ct.ThrowIfCancellationRequested();
-            await CopyOneAsync(job, f.Src, f.Dst, f.Len, move, true, conflicts, resolver, ct).ConfigureAwait(false);
+            await CopyOneAsync(job, f.Src, f.Dst, f.Len, move, true, conflicts, resolver, ct, verify).ConfigureAwait(false);
         }
 
         // --- After a move, remove empty source folders (deepest first) ---
@@ -162,17 +164,21 @@ public sealed partial class FileOperationService
     }
 
     internal static async Task CopyOneAsync(FileJob job, string src, string dst, long len, bool move, bool withProgress,
-        ConflictState conflicts, ConflictResolver resolver, CancellationToken ct)
+        ConflictState conflicts, ConflictResolver resolver, CancellationToken ct, bool verify = false)
     {
+        long weight = verify ? 2 : 1; // verification reads the file once more
+        long accounted = 0;
+        void Account(long n) { accounted += n; Interlocked.Add(ref job.BytesDone, n); }
         try
         {
+            await job.PausePointAsync(ct).ConfigureAwait(false);
             if (File.Exists(dst))
             {
                 var choice = await ResolveAsync(conflicts, resolver, src, dst).ConfigureAwait(false);
                 if (choice == ConflictChoice.Cancel) { job.Cts.Cancel(); throw new OperationCanceledException(); }
                 if (!ShouldOverwrite(choice, src, dst))
                 {
-                    Interlocked.Add(ref job.BytesDone, len);
+                    Account(len * weight);
                     Interlocked.Increment(ref job.FilesDone);
                     return;
                 }
@@ -187,7 +193,9 @@ public sealed partial class FileOperationService
                 {
                     long delta = transferred - reported;
                     reported = transferred;
-                    Interlocked.Add(ref job.BytesDone, delta);
+                    Account(delta);
+                    try { job.PausePoint(ct); } // blocking here pauses the kernel copy
+                    catch (OperationCanceledException) { return Win32.PROGRESS_CANCEL; }
                     return ct.IsCancellationRequested ? Win32.PROGRESS_CANCEL : Win32.PROGRESS_CONTINUE;
                 };
             }
@@ -203,8 +211,21 @@ public sealed partial class FileOperationService
                 throw;
             }
             GC.KeepAlive(cb);
+            Account(len - reported);
 
-            Interlocked.Add(ref job.BytesDone, len - reported);
+            if (verify)
+            {
+                await job.PausePointAsync(ct).ConfigureAwait(false);
+                ulong a = Hashing.XxHashFile(src, ct);
+                ulong b = Hashing.XxHashFileUncached(dst, ct);
+                Account(len);
+                if (a != b)
+                {
+                    TryDelete(dst);
+                    throw new IOException("verification failed - the copy differs from the source and was removed");
+                }
+            }
+
             if (move)
             {
                 ClearReadOnly(src);
@@ -215,8 +236,8 @@ public sealed partial class FileOperationService
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            job.AddError($"{src}: {ex.Message}");
-            Interlocked.Add(ref job.BytesDone, len);
+            job.AddError($"{src}: {LockInfo.Describe(ex, src, dst)}");
+            Interlocked.Add(ref job.BytesDone, Math.Max(0, len * weight - accounted));
             Interlocked.Increment(ref job.FilesDone);
         }
     }
@@ -294,14 +315,15 @@ public sealed partial class FileOperationService
 
         Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = ct }, f =>
         {
+            job.PausePoint(ct);
             try { ClearReadOnly(f); File.Delete(f); }
-            catch (Exception ex) { job.AddError($"{f}: {ex.Message}"); }
+            catch (Exception ex) { job.AddError($"{f}: {LockInfo.Describe(ex, f)}"); }
             Interlocked.Increment(ref job.FilesDone);
         });
 
         foreach (var d in dirs.OrderByDescending(x => x.Length))
         {
-            ct.ThrowIfCancellationRequested();
+            job.PausePoint(ct);
             try
             {
                 var di = new DirectoryInfo(d);

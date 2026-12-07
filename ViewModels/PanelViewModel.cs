@@ -28,6 +28,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     private ArchiveVfs? _pendingArchive;
     private string _virtualReturn = "";
     private string? _wcRoot;
+    private string? _gitRoot;
     private string _svnText = "";
     private CancellationTokenSource? _svnCts;
 
@@ -76,7 +77,21 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
 
     public IReadOnlyList<FileItem> Items { get => _items; private set => Set(ref _items, value); }
     public IReadOnlyList<FileItem> AllItems => _all;
-    public FileItem? SelectedItem { get => _selected; set => Set(ref _selected, value); }
+    public FileItem? SelectedItem
+    {
+        get => _selected;
+        set
+        {
+            var old = _selected;
+            if (!Set(ref _selected, value)) return;
+            if (old is not null) old.IsCursor = false;
+            if (value is not null) value.IsCursor = true;
+        }
+    }
+
+    private bool _thumbnailView;
+    /// <summary>Large thumbnails instead of the details list</summary>
+    public bool ThumbnailView { get => _thumbnailView; set => Set(ref _thumbnailView, value); }
     public string PathInput { get => _pathInput; set => Set(ref _pathInput, value); }
     public bool IsActive { get => _isActive; set => Set(ref _isActive, value); }
     public bool IsCurrentTab { get => _isCurrentTab; set => Set(ref _isCurrentTab, value); }
@@ -115,6 +130,14 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     /// <summary>SVN working copy root, if any</summary>
     public string? WcRoot => _wcRoot;
     public bool IsSvn => _wcRoot is not null;
+    /// <summary>Git repository root, if any (only when the folder is not in an SVN working copy)</summary>
+    public string? GitRoot => _gitRoot;
+    public bool IsGit => _gitRoot is not null;
+    /// <summary>SVN or Git: shows the status column and the status bar text</summary>
+    public bool HasVcs => IsSvn || IsGit;
+    public string? VcsRoot => _wcRoot ?? _gitRoot;
+    public string VcsGlyph => IsGit ? "" : "";
+    /// <summary>Status bar text for SVN or Git</summary>
     public string SvnText { get => _svnText; private set => Set(ref _svnText, value); }
 
     private void SetWcRoot(string? root)
@@ -123,18 +146,61 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         _wcRoot = root;
         OnPropertyChanged(nameof(WcRoot));
         OnPropertyChanged(nameof(IsSvn));
-        if (root is null) SvnText = "";
+        VcsChanged();
+    }
+
+    private void SetGitRoot(string? root)
+    {
+        if (string.Equals(root, _gitRoot, StringComparison.OrdinalIgnoreCase)) return;
+        _gitRoot = root;
+        OnPropertyChanged(nameof(GitRoot));
+        OnPropertyChanged(nameof(IsGit));
+        VcsChanged();
+    }
+
+    private void VcsChanged()
+    {
+        OnPropertyChanged(nameof(HasVcs));
+        OnPropertyChanged(nameof(VcsRoot));
+        OnPropertyChanged(nameof(VcsGlyph));
+        if (!HasVcs) SvnText = "";
+    }
+
+    /// <summary>Loads Git status of the current folder in the background</summary>
+    private async Task RefreshGitAsync(string path, IReadOnlyList<FileItem> items, CancellationTokenSource cts)
+    {
+        var root = _gitRoot!;
+        try
+        {
+            var status = await GitService.StatusAsync(root, cts.Token);
+            if (cts.IsCancellationRequested) return;
+            var agg = SvnService.Aggregate(path, status.Entries);
+            // a folder that is untracked as a whole marks everything inside as untracked
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            bool insideUntracked = status.Entries.Any(e => e.State == SvnState.Unversioned &&
+                (full.Equals(e.Path, StringComparison.OrdinalIgnoreCase) || full.StartsWith(e.Path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)));
+            var fallback = insideUntracked ? SvnState.Unversioned : SvnState.Normal;
+            foreach (var it in items)
+                if (!it.IsParent) it.Svn = agg.TryGetValue(it.Name, out var st) ? st : it.Name.Equals(".git", StringComparison.OrdinalIgnoreCase) ? SvnState.None : fallback;
+            SvnText = GitService.Describe(status);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { SvnText = "Git: " + ex.Message.Split('\n')[0]; }
     }
 
     /// <summary>Loads SVN status of the current folder in the background</summary>
     private async Task RefreshSvnAsync(string path, IReadOnlyList<FileItem> items)
     {
         _svnCts?.Cancel();
-        var root = _vfs is null && !IsVirtualList && SvnService.Available ? SvnService.FindWorkingCopyRoot(path) : null;
+        bool local = _vfs is null && !IsVirtualList;
+        var root = local && SvnService.Available ? SvnService.FindWorkingCopyRoot(path) : null;
         SetWcRoot(root);
-        if (root is null) return;
+        var gitRoot = local && root is null && Main.Settings.GitEnabled && GitService.Available ? GitService.FindRepoRoot(path) : null;
+        SetGitRoot(gitRoot);
+        if (root is null && gitRoot is null) return;
         var cts = new CancellationTokenSource();
         _svnCts = cts;
+        if (gitRoot is not null) { await RefreshGitAsync(path, items, cts); return; }
         try
         {
             var statusTask = SvnService.StatusAsync(path, true, cts.Token);
@@ -186,6 +252,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     public async Task NavigateAsync(string path, string? selectName = null, bool addHistory = true, int? fallbackIndex = null)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
+        if (_isSearchMode) LeaveSearchMode(); // opening a folder from the results ends the search
         path = path.Trim().Trim('"');
         var vfs = ResolveVfs(path);
 
@@ -237,6 +304,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
             {
                 if (markedNames is not null && markedNames.Contains(it.Name)) it.IsMarked = true;
                 if (knownSizes is not null && it.IsDirectory && knownSizes.TryGetValue(it.Name, out var s)) it.Size = s;
+                if (vfs is null && LabelStore.Count > 0 && !it.IsParent) it.Label = LabelStore.Get(it.FullPath);
                 IconCache.Assign(it, cts.Token);
             }
             return list;
@@ -271,6 +339,8 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
 
             CurrentPath = path;
             PathInput = path;
+            if (!sameDir && vfs is null) Main.RecordVisit(path);
+            if (vfs is null) _ = FillIndexSizesAsync(list, cts.Token);
             Notice = "";
             _all = list;
             ApplyFilter();
@@ -305,14 +375,25 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
 
     public async Task OpenArchiveAsync(string path, bool force = false)
     {
-        try
+        string? password = null;
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            var a = await Task.Run(() => ArchiveVfs.Open(path, force));
-            _pendingArchive?.Dispose();
-            _pendingArchive = a;
-            await NavigateAsync(a.Root);
+            try
+            {
+                var a = await Task.Run(() => ArchiveVfs.Open(path, force, password));
+                _pendingArchive?.Dispose();
+                _pendingArchive = a;
+                await NavigateAsync(a.Root);
+                return;
+            }
+            catch (ArchivePasswordException pe)
+            {
+                password = Main.Dialogs.Prompt(pe.WrongPassword ? "Wrong password" : "Password required",
+                    $"\"{Path.GetFileName(path)}\" is encrypted. Password:", "", "Open");
+                if (password is null) return;
+            }
+            catch (Exception ex) { Notice = "⚠ The archive cannot be opened: " + ex.Message; return; }
         }
-        catch (Exception ex) { Notice = "⚠ The archive cannot be opened: " + ex.Message; }
     }
 
     public Task RefreshAsync(int? fallbackIndex = null)
@@ -391,11 +472,127 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Shows search results or branch view as a virtual folder</summary>
-    public void LoadVirtual(string title, List<FileItem> items, Func<FileItem, bool>? marked = null, string? svnRoot = null)
+    // ===================================================================== Search in the panel (file index)
+    private bool _isSearchMode;
+    private string _searchText = "";
+    private bool _searchHere;
+    private CancellationTokenSource? _searchCts;
+    private DispatcherTimer? _searchTimer;
+    public const int SearchLimit = 5000;
+
+    /// <summary>Ctrl+E: the panel shows index results while typing; all file operations work on them</summary>
+    public bool IsSearchMode { get => _isSearchMode; private set => Set(ref _isSearchMode, value); }
+
+    public string SearchText
+    {
+        get => _searchText;
+        set { if (Set(ref _searchText, value)) ScheduleSearch(); }
+    }
+
+    /// <summary>Limit the search to the folder the search started in</summary>
+    public bool SearchHere
+    {
+        get => _searchHere;
+        set { if (Set(ref _searchHere, value)) ScheduleSearch(); }
+    }
+
+    public string SearchFolder => _virtualReturn;
+
+    public void BeginSearch()
+    {
+        if (_isSearchMode) return;
+        if (!IsVirtualList && _vfs is null) _virtualReturn = CurrentPath;
+        IsSearchMode = true;
+        OnPropertyChanged(nameof(SearchFolder));
+        if (_searchText.Length > 0) ScheduleSearch();
+    }
+
+    /// <summary>Opens a saved search (smart folder); folder = null searches all drives</summary>
+    public void OpenSearch(string query, string? folder)
+    {
+        if (!IsVirtualList && _vfs is null) _virtualReturn = CurrentPath;
+        if (folder is not null) _virtualReturn = folder;
+        _searchHere = folder is not null;
+        _searchText = query;
+        OnPropertyChanged(nameof(SearchHere));
+        OnPropertyChanged(nameof(SearchText));
+        IsSearchMode = true;
+        OnPropertyChanged(nameof(SearchFolder));
+        _ = RunSearchAsync();
+    }
+
+    /// <summary>Esc: back to the folder where the search started</summary>
+    public void EndSearch()
+    {
+        if (!_isSearchMode) return;
+        LeaveSearchMode();
+        if (IsVirtualList && _virtualReturn.Length > 0) _ = NavigateAsync(_virtualReturn);
+    }
+
+    private void LeaveSearchMode()
+    {
+        _searchCts?.Cancel();
+        _searchTimer?.Stop();
+        IsSearchMode = false;
+        _searchText = "";
+        OnPropertyChanged(nameof(SearchText));
+    }
+
+    private void ScheduleSearch()
+    {
+        if (!_isSearchMode) return;
+        _searchTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(90), DispatcherPriority.Input, async (_, _) =>
+        {
+            _searchTimer!.Stop();
+            await RunSearchAsync();
+        }, _ui);
+        _searchTimer.Stop();
+        _searchTimer.Start();
+    }
+
+    private async Task RunSearchAsync()
+    {
+        _searchCts?.Cancel();
+        var cts = _searchCts = new CancellationTokenSource();
+        string q = _searchText.Trim();
+        if (q.Length == 0)
+        {
+            LoadVirtual("Search all drives - type part of a name", new List<FileItem>());
+            Notice = FileIndex.Instance.IsReady ? "" : FileIndex.Instance.IsRunning ? "The file index is being built..." : "Turn on the file index in Settings";
+            return;
+        }
+        string? under = _searchHere && _virtualReturn.Length > 0 ? _virtualReturn : null;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        List<IndexHit> hits;
+        long total;
+        try
+        {
+            (hits, total) = await Task.Run(() =>
+            {
+                var h = FileIndex.Instance.Search(q, SearchLimit, cts.Token, under, out long t);
+                return (h, t);
+            }, cts.Token);
+        }
+        catch (OperationCanceledException) { return; }
+        if (cts != _searchCts || !_isSearchMode) return;
+
+        var items = hits.Select(h =>
+        {
+            var it = new FileItem(h.Name, h.FullPath, h.IsDirectory, h.Size, h.Modified, h.IsDirectory ? FileAttributes.Directory : FileAttributes.Normal);
+            if (LabelStore.Count > 0) it.Label = LabelStore.Get(h.FullPath);
+            return it;
+        }).ToList();
+        LoadVirtual($"Search: {q}{(under is null ? "" : "  (in " + under + ")")}", items);
+        Notice = !FileIndex.Instance.IsReady ? "The file index is being built - results are not complete yet"
+            : $"{Format.Number(total)} results in {sw.ElapsedMilliseconds} ms{(total > items.Count ? $" (showing {Format.Number(items.Count)})" : "")}";
+    }
+
+    public void LoadVirtual(string title, List<FileItem> items, Func<FileItem, bool>? marked = null, string? svnRoot = null, string? gitRoot = null)
     {
         _loadCts?.Cancel();
         _svnCts?.Cancel();
         SetWcRoot(svnRoot);
+        SetGitRoot(gitRoot);
         if (!IsVirtualList) _virtualReturn = CurrentPath;
         _watcher?.Dispose();
         _watcher = null;
@@ -427,6 +624,29 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         Items = _all.Where(i => i.IsParent ||
             (wildcard ? FileSystemName.MatchesSimpleExpression(f, i.Name) : i.Name.Contains(f, StringComparison.OrdinalIgnoreCase)))
             .ToList();
+    }
+
+    /// <summary>Folder sizes from the file index, filled in after the list is shown</summary>
+    private async Task FillIndexSizesAsync(List<FileItem> list, CancellationToken ct)
+    {
+        if (!Main.Settings.IndexFolderSizes || !FileIndex.Instance.IsReady) return;
+        var dirs = list.Where(i => i.IsDirectory && !i.IsParent && i.Size < 0 && !i.IsCalculating).ToList();
+        if (dirs.Count == 0) return;
+        var sizes = await Task.Run(() => dirs.Select(d => FileIndex.Instance.FolderSize(d.FullPath)).ToList(), ct);
+        if (ct.IsCancellationRequested) return;
+        bool any = false;
+        for (int i = 0; i < dirs.Count; i++)
+            if (sizes[i] is long s && dirs[i].Size < 0) { dirs[i].Size = s; any = true; }
+        if (!any) return;
+        if (SortColumn == SortColumn.Size) SortBy(SortColumn.Size, SortAscending);
+        UpdateStatus();
+    }
+
+    public void SortBy(SortColumn col, bool ascending)
+    {
+        SortColumn = col;
+        SortAscending = !ascending;
+        Sort(col);
     }
 
     public void Sort(SortColumn col)
@@ -513,7 +733,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
                 try
                 {
                     d.Size = vfs is null
-                        ? DirectoryReader.DirectorySize(d.FullPath, ct)
+                        ? FileIndex.Instance.FolderSize(d.FullPath) ?? DirectoryReader.DirectorySize(d.FullPath, ct)
                         : (await vfs.WalkAsync(d.FullPath, ct).ConfigureAwait(false)).Where(e => !e.IsDirectory).Sum(e => e.Length);
                 }
                 catch { }

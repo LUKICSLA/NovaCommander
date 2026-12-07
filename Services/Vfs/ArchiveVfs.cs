@@ -1,14 +1,38 @@
 using System.Formats.Tar;
 using System.IO.Compression;
 using NovaCommander.Models;
+using SharpCompress.Archives;
+using SharpCompress.Readers;
 
 namespace NovaCommander.Services.Vfs;
 
-/// <summary>ZIP / TAR / TAR.GZ as a read-only folder; index built once on open</summary>
+/// <summary>The archive is encrypted and needs a (different) password</summary>
+public sealed class ArchivePasswordException : Exception
+{
+    public ArchivePasswordException(bool wrong) : base(wrong ? "Wrong password" : "The archive is password protected") => WrongPassword = wrong;
+    public bool WrongPassword { get; }
+}
+
+/// <summary>Archives as a read-only folder: ZIP and TAR built in, 7z / RAR / bz2 / xz / lz via SharpCompress; index built once on open</summary>
 public sealed class ArchiveVfs : IVfs
 {
-    private static readonly string[] ZipExt = { ".zip", ".jar", ".nupkg", ".vsix", ".apk", ".xpi", ".whl" };
+    private static readonly string[] ZipExt = { ".zip", ".jar", ".nupkg", ".vsix", ".apk", ".xpi", ".whl", ".cbz" };
     private static readonly string[] TarExt = { ".tar", ".tgz", ".tar.gz", ".gz" };
+    /// <summary>Random-access archives read by SharpCompress</summary>
+    private static readonly string[] SharpExt = { ".7z", ".rar", ".cb7", ".cbr" };
+    /// <summary>TAR compressed with bzip2 / xz / lzip (decompressed by SharpCompress)</summary>
+    private static readonly string[] SharpTarExt = { ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz", ".tar.lz", ".tlz" };
+    /// <summary>A single compressed file</summary>
+    private static readonly string[] SingleExt = { ".bz2", ".xz", ".lz" };
+
+    private enum Kind { Zip, Tar, Sharp, Single }
+
+    /// <summary>All file extensions that can be opened, for display</summary>
+    public static string SupportedText => "ZIP, 7Z, RAR, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2, XZ";
+
+    public static bool IsSharpArchive(string path) => SharpExt.Any(path.ToLowerInvariant().EndsWith);
+    public static bool IsSharpTar(string path) => SharpTarExt.Any(path.ToLowerInvariant().EndsWith);
+    public static bool IsSingleCompressed(string path) => !IsSharpTar(path) && SingleExt.Any(path.ToLowerInvariant().EndsWith);
 
     private sealed class Node
     {
@@ -18,39 +42,85 @@ public sealed class ArchiveVfs : IVfs
         public long Length;
         public DateTime Modified;
         public ZipArchiveEntry? Zip;
+        public IArchiveEntry? Sharp;
     }
 
     private readonly Dictionary<string, List<Node>> _dirs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Node> _all = new(StringComparer.OrdinalIgnoreCase);
     private ZipArchive? _zip;
+    private IArchive? _sharp;
+    private readonly object _sharpLock = new();
+    private readonly string? _password;
+    private readonly Kind _kind;
     private readonly bool _isTar, _isGz;
 
     public static bool IsSupported(string path)
     {
         var p = path.ToLowerInvariant();
-        return ZipExt.Any(p.EndsWith) || TarExt.Any(p.EndsWith);
+        return ZipExt.Any(p.EndsWith) || TarExt.Any(p.EndsWith) || SharpExt.Any(p.EndsWith) || SharpTarExt.Any(p.EndsWith) || SingleExt.Any(p.EndsWith);
     }
 
-    private ArchiveVfs(string path)
+    private ArchiveVfs(string path, string? password)
     {
         Root = Path.GetFullPath(path);
+        _password = password;
         var p = Root.ToLowerInvariant();
         _isGz = p.EndsWith(".gz") || p.EndsWith(".tgz");
-        _isTar = p.EndsWith(".tar") || p.EndsWith(".tgz") || p.EndsWith(".tar.gz");
+        _isTar = p.EndsWith(".tar") || p.EndsWith(".tgz") || p.EndsWith(".tar.gz") || IsSharpTar(p);
+        _kind = IsSharpArchive(p) ? Kind.Sharp
+              : IsSingleCompressed(p) ? Kind.Single
+              : _isTar || _isGz ? Kind.Tar
+              : Kind.Zip;
     }
 
-    /// <summary>Opens an archive; force = try ZIP for any extension</summary>
-    public static ArchiveVfs Open(string path, bool force = false)
+    private ReaderOptions Options => new() { Password = _password, LeaveStreamOpen = false };
+
+    /// <summary>Opens an archive; force = try any format for an unknown extension</summary>
+    public static ArchiveVfs Open(string path, bool force = false, string? password = null)
     {
-        var a = new ArchiveVfs(path);
-        _ = force;
-        if (a._isTar) a.IndexTar();
-        else
+        var a = new ArchiveVfs(path, password);
+        try
         {
-            a._zip = ZipFile.OpenRead(a.Root);
-            a.IndexZip();
+            switch (a._kind)
+            {
+                case Kind.Tar: a.IndexTar(); break;
+                case Kind.Sharp: a.IndexSharp(); break;
+                case Kind.Single: a.IndexSingle(); break;
+                default:
+                    try
+                    {
+                        a._zip = ZipFile.OpenRead(a.Root);
+                        a.IndexZip();
+                    }
+                    catch (InvalidDataException) when (force)
+                    {
+                        a._zip?.Dispose();
+                        a._zip = null;
+                        a.IndexSharp(); // unknown format: let SharpCompress detect it
+                    }
+                    break;
+            }
         }
+        catch (Exception ex) when (IsPasswordError(ex))
+        {
+            a.Dispose();
+            throw new ArchivePasswordException(password is not null);
+        }
+        catch { a.Dispose(); throw; }
         return a;
+    }
+
+    internal static bool IsPasswordError(Exception ex) =>
+        ex is ArchivePasswordException or SharpCompress.Common.CryptographicException ||
+        ex.Message.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+        ex.Message.Contains("encrypted", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True if the archive can't be read without a password</summary>
+    public static bool NeedsPassword(string path)
+    {
+        try { using var a = Open(path); return false; }
+        catch (ArchivePasswordException) { return true; }
+        catch { return false; }
     }
 
     public string Root { get; }
@@ -86,18 +156,25 @@ public sealed class ArchiveVfs : IVfs
 
     private void Add(string rawName, bool isDir, long len, DateTime modified, ZipArchiveEntry? zip)
     {
+        var node = AddNode(rawName, isDir, len, modified);
+        if (node is not null && !isDir) node.Zip = zip;
+    }
+
+    private Node? AddNode(string rawName, bool isDir, long len, DateTime modified)
+    {
         var inner = Sanitize(rawName);
-        if (inner.Length == 0) return;
+        if (inner.Length == 0) return null;
         EnsureDir(ParentOf(inner));
         if (_all.TryGetValue(inner, out var existing))
         {
-            if (!isDir) { existing.Length = len; existing.Modified = modified; existing.Zip = zip; existing.IsDir = false; }
-            return;
+            if (!isDir) { existing.Length = len; existing.Modified = modified; existing.IsDir = false; }
+            return existing;
         }
-        var node = new Node { Name = NameOf(inner), Inner = inner, IsDir = isDir, Length = len, Modified = modified, Zip = zip };
+        var node = new Node { Name = NameOf(inner), Inner = inner, IsDir = isDir, Length = len, Modified = modified };
         _all[inner] = node;
         Children(ParentOf(inner)).Add(node);
         if (isDir) Children(inner);
+        return node;
     }
 
     private void EnsureDir(string inner)
@@ -134,8 +211,93 @@ public sealed class ArchiveVfs : IVfs
     private Stream OpenTarSource()
     {
         Stream fs = new FileStream(Root, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
-        return _isGz ? new GZipStream(fs, CompressionMode.Decompress) : fs;
+        if (!_isTar) return new GZipStream(fs, CompressionMode.Decompress); // standalone .gz
+        var d = TarDecompress(fs, Root);
+        return ReferenceEquals(d, fs) ? fs : new OwningStream(d, fs);
     }
+
+    /// <summary>Disposes the decompressor and the file under it</summary>
+    private sealed class OwningStream : Stream
+    {
+        private readonly Stream _inner, _owned;
+        public OwningStream(Stream inner, Stream owned) { _inner = inner; _owned = owned; }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing) { if (disposing) { _inner.Dispose(); _owned.Dispose(); } base.Dispose(disposing); }
+    }
+
+    private void IndexSharp()
+    {
+        Children("");
+        bool encrypted = false;
+        try
+        {
+            _sharp = ArchiveFactory.Open(Root, Options);
+            foreach (var e in _sharp.Entries)
+            {
+                if (e.Key is null) continue;
+                encrypted |= e.IsEncrypted;
+                var mt = e.LastModifiedTime ?? File.GetLastWriteTime(Root);
+                var node = AddNode(e.Key, e.IsDirectory, e.IsDirectory ? 0 : e.Size, mt);
+                if (node is not null && !e.IsDirectory) node.Sharp = e;
+            }
+        }
+        catch (Exception ex) when (ex is not ArchivePasswordException && (IsPasswordError(ex) || _password is not null))
+        {
+            // encrypted file names: a wrong password shows up as garbage data
+            throw new ArchivePasswordException(_password is not null);
+        }
+        if (encrypted && _password is null) throw new ArchivePasswordException(false);
+        if (encrypted)
+        {
+            // check the password on the first file instead of failing later
+            var first = _sharp!.Entries.FirstOrDefault(e => !e.IsDirectory && e.IsEncrypted && e.Size > 0);
+            if (first is not null)
+                try { using var s = first.OpenEntryStream(); s.ReadByte(); }
+                catch { throw new ArchivePasswordException(true); }
+        }
+    }
+
+    private Stream OpenFile() => new FileStream(Root, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+
+    /// <summary>Decompressor for TAR files by extension (.tar = none)</summary>
+    public static Stream TarDecompress(Stream fs, string path)
+    {
+        var p = path.ToLowerInvariant();
+        if (p.EndsWith(".gz") || p.EndsWith(".tgz")) return new GZipStream(fs, CompressionMode.Decompress, leaveOpen: true);
+        if (p.EndsWith(".bz2") || p.EndsWith(".tbz2") || p.EndsWith(".tbz"))
+            return new SharpCompress.Compressors.BZip2.BZip2Stream(fs, SharpCompress.Compressors.CompressionMode.Decompress, true);
+        if (p.EndsWith(".xz") || p.EndsWith(".txz")) return new SharpCompress.Compressors.Xz.XZStream(fs);
+        if (p.EndsWith(".lz") || p.EndsWith(".tlz")) return new SharpCompress.Compressors.LZMA.LZipStream(fs, SharpCompress.Compressors.CompressionMode.Decompress);
+        return fs;
+    }
+
+    private void IndexSingle()
+    {
+        Children("");
+        Add(Path.GetFileNameWithoutExtension(Root), false, -1, File.GetLastWriteTime(Root), null);
+    }
+
+    /// <summary>Decompresses a single .bz2 / .xz / .lz file</summary>
+    public static Stream OpenSingle(Stream fs, string path)
+    {
+        var p = path.ToLowerInvariant();
+        if (p.EndsWith(".bz2")) return new SharpCompress.Compressors.BZip2.BZip2Stream(fs, SharpCompress.Compressors.CompressionMode.Decompress, true);
+        if (p.EndsWith(".xz")) return new SharpCompress.Compressors.Xz.XZStream(fs);
+        return new SharpCompress.Compressors.LZMA.LZipStream(fs, SharpCompress.Compressors.CompressionMode.Decompress);
+    }
+
+    private static Stream TempStream(long size) => size >= 0 && size < 64L << 20
+        ? new MemoryStream((int)Math.Max(0, size))
+        : new FileStream(Path.GetTempFileName(), FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 16, FileOptions.DeleteOnClose);
 
     private void IndexTar()
     {
@@ -181,6 +343,21 @@ public sealed class ArchiveVfs : IVfs
         var inner = Inner(path);
         if (!_all.TryGetValue(inner, out var node) || node.IsDir) throw new FileNotFoundException(path);
         if (node.Zip is not null) return node.Zip.Open();
+        if (node.Sharp is { } se)
+        {
+            // one entry at a time: 7z / RAR streams share the archive decoder
+            return await Task.Run(() =>
+            {
+                lock (_sharpLock)
+                {
+                    var tmp = TempStream(se.Size);
+                    using (var s = se.OpenEntryStream()) s.CopyTo(tmp);
+                    tmp.Position = 0;
+                    return tmp;
+                }
+            }, ct).ConfigureAwait(false);
+        }
+        if (_kind == Kind.Single) { var f = OpenFile(); return new OwningStream(OpenSingle(f, Root), f); }
         if (!_isTar) return OpenTarSource(); // .gz
 
         // TAR is sequential: copy the entry to a temp stream
@@ -208,5 +385,9 @@ public sealed class ArchiveVfs : IVfs
     public Task RenameAsync(string from, string to, CancellationToken ct) => throw ReadOnly();
     public Task SetModifiedAsync(string path, DateTime time, CancellationToken ct) => Task.CompletedTask;
 
-    public void Dispose() => _zip?.Dispose();
+    public void Dispose()
+    {
+        _zip?.Dispose();
+        _sharp?.Dispose();
+    }
 }

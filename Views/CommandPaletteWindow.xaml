@@ -20,6 +20,8 @@
                 <TextBox x:Name="QueryBox" Padding="34,9,10,9" FontSize="14" TextChanged="OnQuery" PreviewKeyDown="OnKey"/>
                 <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" Margin="12,0,0,0" VerticalAlignment="Center"
                            IsHitTestVisible="False" Foreground="{DynamicResource TextSecondary}"/>
+                <TextBlock x:Name="Hint" Margin="36,0,10,0" VerticalAlignment="Center" IsHitTestVisible="False" Opacity="0.55"
+                           Foreground="{DynamicResource TextSecondary}" Visibility="Collapsed"/>
             </Grid>
             <ListBox x:Name="List" Grid.Row="2" Margin="8,0,8,10" Style="{StaticResource PaletteList}" MouseDoubleClick="OnRun">
                 <ListBox.ItemTemplate>

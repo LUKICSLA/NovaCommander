@@ -11,7 +11,7 @@
     <AssemblyName>NovaCommander</AssemblyName>
     <RootNamespace>NovaCommander</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>2.1.0</Version>
+    <Version>1.0.1</Version>
     <Product>Nova Commander</Product>
     <StartupObject>NovaCommander.Program</StartupObject>
     <ApplicationIcon>Assets\NovaCommander.ico</ApplicationIcon>
@@ -45,6 +45,8 @@
   <ItemGroup>
     <!-- SFTP; FTP, hashing and archives are built in -->
     <PackageReference Include="SSH.NET" Version="2024.2.0" />
+    <!-- 7z, RAR, bz2, xz archives -->
+    <PackageReference Include="SharpCompress" Version="0.38.0" />
     <!-- Installer and auto-updates -->
     <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>

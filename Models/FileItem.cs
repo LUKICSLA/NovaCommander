@@ -31,7 +31,7 @@ public sealed class FileItem : ObservableObject
         set { if (Set(ref _svn, value)) { OnPropertyChanged(nameof(SvnLetter)); OnPropertyChanged(nameof(SvnTooltip)); } }
     }
     public string SvnLetter => SvnService.Letter(_svn);
-    public string SvnTooltip => "SVN: " + SvnService.Describe(_svn);
+    public string SvnTooltip => "Version control: " + SvnService.Describe(_svn);
 
     private long _size;
     private ImageSource? _icon;
@@ -82,7 +82,34 @@ public sealed class FileItem : ObservableObject
         set { if (Set(ref _size, value)) OnPropertyChanged(nameof(SizeText)); }
     }
 
-    public ImageSource? Icon { get => _icon; set => Set(ref _icon, value); }
+    public ImageSource? Icon
+    {
+        get => _icon;
+        set { if (Set(ref _icon, value) && _thumbnail is null) OnPropertyChanged(nameof(Preview)); }
+    }
+
+    private ImageSource? _thumbnail;
+    /// <summary>Large thumbnail for the thumbnails view (loaded on demand)</summary>
+    public ImageSource? Thumbnail
+    {
+        get => _thumbnail;
+        set { if (Set(ref _thumbnail, value)) OnPropertyChanged(nameof(Preview)); }
+    }
+
+    /// <summary>Thumbnail if loaded, otherwise the icon</summary>
+    public ImageSource? Preview => _thumbnail ?? _icon;
+    internal bool ThumbnailRequested;
+
+    /// <summary>Folder of the item (shown in search results)</summary>
+    public string Folder => Path.GetDirectoryName(FullPath) ?? "";
+
+    private string? _label;
+    /// <summary>Color label (Red, Orange, ...) or null</summary>
+    public string? Label { get => _label; set => Set(ref _label, value); }
+
+    private bool _isCursor;
+    /// <summary>The item under the cursor (highlighted in the thumbnails view)</summary>
+    public bool IsCursor { get => _isCursor; set => Set(ref _isCursor, value); }
     public bool IsMarked { get => _isMarked; set => Set(ref _isMarked, value); }
 
     public bool IsCalculating

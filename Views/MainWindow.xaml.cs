@@ -35,6 +35,8 @@ public partial class MainWindow : Window, IDialogService
         SourceInitialized += OnSourceInitialized;
         ThemeManager.ThemeChanged += () => Win32.ApplyWindowStyle(new WindowInteropHelper(this).Handle, ThemeManager.IsDark);
         _vm.FocusRequested += () => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ActiveView.FocusList());
+        _vm.QuickViewChanged += OnQuickViewChanged;
+        _vm.SearchFocusRequested += () => ActiveView.FocusSearch();
         _vm.CommandLineFocusRequested += () =>
         {
             CommandBox.Focus();
@@ -53,6 +55,7 @@ public partial class MainWindow : Window, IDialogService
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (msg == Win32.WM_DEVICECHANGE && (wParam == 0x8000 || wParam == 0x8004)) _vm.RefreshDrives();
+        if (ShellContextMenu.HandleMessage(msg, wParam, lParam, out var result)) { handled = true; return result; }
         return IntPtr.Zero;
     }
 
@@ -80,17 +83,27 @@ public partial class MainWindow : Window, IDialogService
         bool none = mods == ModifierKeys.None;
         bool ctrlShift = mods == (ModifierKeys.Control | ModifierKeys.Shift);
         bool ctrlAlt = mods == (ModifierKeys.Control | ModifierKeys.Alt);
+        bool altShift = mods == (ModifierKeys.Alt | ModifierKeys.Shift);
         bool inText = Keyboard.FocusedElement is TextBox or PasswordBox;
         var p = _vm.Active;
 
         void Run(Action a) { a(); e.Handled = true; }
         void Cmd(ICommand c) { c.Execute(null); e.Handled = true; }
 
+        // --- custom shortcuts and tools come first ---
+        if (KeyGestureText.From(key, mods) is { } gesture && _vm.TryRunGesture(gesture, inText)) { e.Handled = true; return; }
+
         // --- works everywhere (including text fields) ---
         switch (key)
         {
             case Key.Tab when ctrl: Cmd(_vm.NextTabCommand); return;
             case Key.Tab when ctrlShift: Cmd(_vm.PrevTabCommand); return;
+            case Key.Tab when (none || shift) && Keyboard.FocusedElement == CommandBox:
+                Run(() => CompleteCommand(back: shift));
+                return;
+            case Key.Tab when (none || shift) && Keyboard.FocusedElement is TextBox { Name: "PathBox" }:
+                Run(() => ActiveView.CompletePath(back: shift));
+                return;
             case Key.Tab when none || shift:
                 Run(() => { _vm.SetActive(_vm.Inactive); ActiveView.FocusList(); });
                 return;
@@ -138,6 +151,14 @@ public partial class MainWindow : Window, IDialogService
             case Key.U when ctrlShift: Cmd(_vm.SvnUpdateCommand); return;
             case Key.K when ctrlShift: Cmd(_vm.SvnCommitCommand); return;
             case Key.L when ctrlShift: Cmd(_vm.SvnLogCommand); return;
+            case Key.G when ctrl: Cmd(_vm.GoToFolderCommand); return;
+            case Key.Q when ctrl: Cmd(_vm.QuickViewPaneCommand); return;
+            case Key.OemComma when ctrl: Cmd(_vm.SettingsCommand); return;
+            case Key.X when alt: Cmd(_vm.CustomToolsCommand); return;
+            case Key.T when ctrlShift: Cmd(_vm.ThumbnailViewCommand); return;
+            case Key.E when ctrl: Cmd(_vm.PanelSearchCommand); return;
+            case Key.E when ctrlShift: Cmd(_vm.InstantSearchCommand); return;
+            case Key.P when ctrlAlt: Cmd(_vm.PauseAllCommand); return;
         }
 
         if (inText) return;
@@ -145,6 +166,22 @@ public partial class MainWindow : Window, IDialogService
         switch (key)
         {
             case Key.Enter when alt: Cmd(_vm.PropertiesCommand); break;
+            case Key.Enter when altShift: Cmd(_vm.CalcAllSizesCommand); break;
+            case Key.F7 when shift: Cmd(_vm.MoveToNewFolderCommand); break;
+            case Key.L when ctrlAlt: Cmd(_vm.LockersCommand); break;
+            case Key.Z when ctrl: Cmd(_vm.UndoCommand); break;
+            case >= Key.D1 and <= Key.D7 when ctrl: Run(() => _vm.SetLabelCommand.Execute(LabelStore.Colors[key - Key.D1])); break;
+            case Key.D0 when ctrl: Run(() => _vm.SetLabelCommand.Execute(null)); break;
+            case Key.D0 when ctrlShift: Cmd(_vm.LabeledFilesCommand); break;
+            case Key.R when ctrlAlt: Cmd(_vm.ReplaceInFilesCommand); break;
+            case Key.F10 when shift: Cmd(_vm.ShellMenuCommand); break;
+            case Key.C when ctrl: Cmd(_vm.ClipboardCopyCommand); break;
+            case Key.X when ctrl: Cmd(_vm.ClipboardCutCommand); break;
+            case Key.V when ctrl: Cmd(_vm.PasteCommand); break;
+            case Key.U when ctrlAlt: Cmd(_vm.DiskUsageCommand); break;
+            case Key.R when ctrlShift: Cmd(_vm.RecentChangesCommand); break;
+            case Key.W when alt: Cmd(_vm.WorkspacesCommand); break;
+            case Key.B when ctrlShift: Cmd(_vm.LargestFilesCommand); break;
             case Key.Enter when ctrl: Run(() => { if (p.SelectedItem is { IsParent: false } i) _vm.FocusCommandLine(i.Name); }); break;
             case Key.Enter when ctrlShift: Run(() => { if (p.SelectedItem is { IsParent: false } i) _vm.FocusCommandLine(i.FullPath); }); break;
             case Key.Enter when none: Run(() => p.Open(p.SelectedItem)); break;
@@ -182,10 +219,16 @@ public partial class MainWindow : Window, IDialogService
             case Key.C when ctrlShift: Cmd(_vm.CopyPathCommand); break;
             case Key.C when ctrlAlt: Cmd(_vm.CopyNamesCommand); break;
             case Key.D when ctrlAlt: Cmd(_vm.SvnDiffCommand); break;
+            case Key.S when alt: Cmd(_vm.AddToShelfCommand); break;
+            case Key.S when altShift: Cmd(_vm.ShowShelfCommand); break;
+            case Key.F when ctrlAlt: Cmd(_vm.SmartFoldersCommand); break;
+            case Key.T when ctrlAlt: Cmd(_vm.TidyCommand); break;
+            case Key.G when ctrlAlt: Cmd(_vm.GitChangesCommand); break;
             case Key.Escape when none:
                 Run(() =>
                 {
                     if (p.Filter.Length > 0) p.Filter = "";
+                    else if (p.IsSearchMode) p.EndSearch();
                     else p.MarkAll(false);
                 });
                 break;
@@ -203,8 +246,33 @@ public partial class MainWindow : Window, IDialogService
     }
 
     // ===================================================================== Command line
+    // ===================================================================== Tab completion in the command line
+    private List<string>? _completions;
+    private int _completionIndex;
+    private string _completionHead = "";
+
+    private void CompleteCommand(bool back)
+    {
+        if (_completions is null)
+        {
+            var (head, last) = PathCompletion.SplitLast(CommandBox.Text);
+            _completionHead = head;
+            _completions = PathCompletion.Complete(last, _vm.Active.IsVirtualList ? "" : _vm.Active.CurrentPath, foldersOnly: false);
+            _completionIndex = back ? _completions.Count : -1;
+        }
+        if (_completions.Count == 0) return;
+        _completionIndex = (_completionIndex + (back ? -1 : 1) + _completions.Count) % _completions.Count;
+        _suppressCompletionReset = true;
+        _vm.CommandText = _completionHead + PathCompletion.Quote(_completions[_completionIndex]);
+        CommandBox.CaretIndex = CommandBox.Text.Length;
+        _suppressCompletionReset = false;
+    }
+
+    private bool _suppressCompletionReset;
+
     private void OnCommandKey(object sender, KeyEventArgs e)
     {
+        if (e.Key != Key.Tab && !_suppressCompletionReset) _completions = null;
         var hist = _vm.Settings.CommandHistory;
         switch (e.Key)
         {
@@ -281,6 +349,42 @@ public partial class MainWindow : Window, IDialogService
 
     public void ShowVerify(string checksumFile) => ShowTool(new ChecksumWindow(_vm.Settings, _vm.Operations.Parallelism, checksumFile));
     public void ShowSearch(string root) => ShowTool(new SearchWindow(_vm, root));
+    public void ShowInstantSearch(string here) => ShowTool(new IndexSearchWindow(_vm, here));
+    public void ShowDiskUsage(string path) => ShowTool(new DiskUsageWindow(_vm, path));
+    public void ShowReplaceInFiles(IReadOnlyList<string> paths) => ShowTool(new ReplaceWindow(_vm, paths));
+
+    public bool ShowSettings(string? section = null)
+    {
+        var w = new SettingsWindow(_vm, section) { Owner = this };
+        w.ShowDialog();
+        RestoreFocus();
+        return w.Saved;
+    }
+
+    public void ShowShellMenu(IReadOnlyList<string> paths)
+    {
+        // at the mouse if it is over the window, otherwise in the middle of the active panel
+        var view = ActiveView;
+        Point pt = Mouse.GetPosition(this) is var m && m.X >= 0 && m.Y >= 0 && m.X < ActualWidth && m.Y < ActualHeight
+            ? PointToScreen(m)
+            : view.PointToScreen(new Point(view.ActualWidth / 3, view.ActualHeight / 3));
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (!ShellContextMenu.Show(hwnd, paths, (int)pt.X, (int)pt.Y)) _vm.Active.Notice = "⚠ The Windows menu is not available for these items";
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () => { _ = _vm.Active.RefreshAsync(); RestoreFocus(); });
+    }
+
+    private void OnQuickViewChanged()
+    {
+        bool on = _vm.QuickViewPane;
+        bool left = on && !_vm.IsLeftActive, right = on && _vm.IsLeftActive;
+        LeftPreviewHost.Visibility = left ? Visibility.Visible : Visibility.Collapsed;
+        RightPreviewHost.Visibility = right ? Visibility.Visible : Visibility.Collapsed;
+        if (!left) LeftPreview.Clear();
+        if (!right) RightPreview.Clear();
+        var target = left ? LeftPreview : right ? RightPreview : null;
+        var path = _vm.PreviewPath;
+        if (target is not null && !string.Equals(target.CurrentPath, path, StringComparison.OrdinalIgnoreCase)) _ = target.ShowAsync(path);
+    }
     public void ShowMultiRename(IReadOnlyList<FileItem> items, PanelViewModel panel) => ShowTool(new MultiRenameWindow(items, panel), modal: true);
     public void ShowSync(string left, string right) => ShowTool(new SyncWindow(_vm, left, right));
     public void ShowDiff(string left, string right) => ShowTool(new DiffWindow(left, right));
@@ -322,6 +426,14 @@ public partial class MainWindow : Window, IDialogService
         w.ShowDialog();
         if (w.Selected is { } c) Dispatcher.BeginInvoke(DispatcherPriority.Input, () => c.Command.Execute(null));
         else RestoreFocus();
+    }
+
+    public CommandInfo? ShowPicker(Func<string, IReadOnlyList<CommandInfo>> query, string placeholder)
+    {
+        var w = new CommandPaletteWindow(query, placeholder) { Owner = this };
+        w.ShowDialog();
+        if (w.Selected is null) RestoreFocus();
+        return w.Selected;
     }
 
     public (string User, string Password, bool Save)? Login(string title, string message, string user)

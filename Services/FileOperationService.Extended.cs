@@ -3,10 +3,12 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using NovaCommander.Services.Vfs;
+using SharpCompress.Archives;
+using SharpCompress.Readers;
 
 namespace NovaCommander.Services;
 
-public enum ArchiveFormat { Zip, Tar, TarGz }
+public enum ArchiveFormat { Zip, Tar, TarGz, TarBz2 }
 
 public sealed partial class FileOperationService
 {
@@ -23,6 +25,9 @@ public sealed partial class FileOperationService
         catch (Exception ex) { job.AddError(ex.Message); job.Complete(cancelled: false); }
     });
 
+    /// <summary>Runs work that reports into the job itself (e.g. an external tool)</summary>
+    public Task RunExternalAsync(FileJob job, Func<CancellationToken, Task> work) => RunJob(job, work);
+
     private static async Task CopyStreamAsync(Stream input, Stream output, FileJob job, CancellationToken ct)
     {
         var buf = ArrayPool<byte>.Shared.Rent(StreamBuffer);
@@ -33,6 +38,7 @@ public sealed partial class FileOperationService
             {
                 await output.WriteAsync(buf.AsMemory(0, n), ct).ConfigureAwait(false);
                 Interlocked.Add(ref job.BytesDone, n);
+                await job.PausePointAsync(ct).ConfigureAwait(false);
             }
         }
         finally { ArrayPool<byte>.Shared.Return(buf); }
@@ -185,7 +191,7 @@ public sealed partial class FileOperationService
         job.Phase = "Deleting...";
         foreach (var (p, d) in items)
         {
-            ct.ThrowIfCancellationRequested();
+            await job.PausePointAsync(ct).ConfigureAwait(false);
             try { await vfs.DeleteAsync(p, d, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException) { job.AddError($"{p}: {ex.Message}"); }
             Interlocked.Increment(ref job.FilesDone);
@@ -269,8 +275,14 @@ public sealed partial class FileOperationService
             }
             else
             {
-                Stream target = fmt == ArchiveFormat.TarGz ? new GZipStream(fs, level, leaveOpen: true) : fs;
-                await using (var tw = new TarWriter(target, TarEntryFormat.Pax, leaveOpen: fmt != ArchiveFormat.TarGz))
+                Stream target = fmt switch
+                {
+                    ArchiveFormat.TarGz => new GZipStream(fs, level, leaveOpen: true),
+                    ArchiveFormat.TarBz2 => new SharpCompress.Compressors.BZip2.BZip2Stream(fs, SharpCompress.Compressors.CompressionMode.Compress, false),
+                    _ => fs
+                };
+                bool compressed = fmt is ArchiveFormat.TarGz or ArchiveFormat.TarBz2;
+                await using (var tw = new TarWriter(target, TarEntryFormat.Pax, leaveOpen: !compressed))
                 {
                     foreach (var e in entries)
                     {
@@ -295,7 +307,7 @@ public sealed partial class FileOperationService
                         Interlocked.Increment(ref job.FilesDone);
                     }
                 }
-                if (fmt == ArchiveFormat.TarGz) await target.DisposeAsync().ConfigureAwait(false);
+                if (compressed) target.Dispose();
             }
         }
         catch (OperationCanceledException)
@@ -316,7 +328,16 @@ public sealed partial class FileOperationService
         return full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? full : null; // zip slip protection
     }
 
-    public Task ExtractAsync(FileJob job, IReadOnlyList<string> archives, string destDir, bool subfolder, ConflictResolver resolver) => RunJob(job, async ct =>
+    /// <summary>"name.tar.bz2" -> "name"</summary>
+    public static string ArchiveBaseName(string fileName)
+    {
+        foreach (var e in new[] { ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.lz" })
+            if (fileName.EndsWith(e, StringComparison.OrdinalIgnoreCase)) return fileName[..^e.Length];
+        return Path.GetFileNameWithoutExtension(fileName);
+    }
+
+    public Task ExtractAsync(FileJob job, IReadOnlyList<string> archives, string destDir, bool subfolder, ConflictResolver resolver,
+        IReadOnlyDictionary<string, string>? passwords = null) => RunJob(job, async ct =>
     {
         var conflicts = new ConflictState();
         foreach (var a in archives) job.TotalBytes += new FileInfo(a).Length;
@@ -325,7 +346,7 @@ public sealed partial class FileOperationService
         {
             ct.ThrowIfCancellationRequested();
             string name = Path.GetFileName(archive);
-            string baseName = name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ? name[..^7] : Path.GetFileNameWithoutExtension(name);
+            string baseName = ArchiveBaseName(name);
             string root = subfolder ? Path.Combine(destDir, baseName) : destDir;
             Directory.CreateDirectory(root);
             long archiveLen = new FileInfo(archive).Length;
@@ -341,11 +362,19 @@ public sealed partial class FileOperationService
                 return c is ConflictChoice.Overwrite or ConflictChoice.OverwriteAll or ConflictChoice.OverwriteOlderAll;
             }
 
+            if (ArchiveVfs.IsSharpArchive(archive) || ArchiveVfs.IsSingleCompressed(archive))
+            {
+                string? pw = passwords is not null && passwords.TryGetValue(archive, out var p) ? p : null;
+                await ExtractSharpAsync(job, archive, root, before, archiveLen, pw, PrepareTarget, ct).ConfigureAwait(false);
+                Interlocked.Exchange(ref job.BytesDone, before + archiveLen);
+                continue;
+            }
+
             await using var fs = new FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
             var lower = name.ToLowerInvariant();
-            if (lower.EndsWith(".tar") || lower.EndsWith(".tgz") || lower.EndsWith(".tar.gz"))
+            if (lower.EndsWith(".tar") || lower.EndsWith(".tgz") || lower.EndsWith(".tar.gz") || ArchiveVfs.IsSharpTar(lower))
             {
-                Stream s = lower.EndsWith(".tar") ? fs : new GZipStream(fs, CompressionMode.Decompress, leaveOpen: true);
+                Stream s = ArchiveVfs.TarDecompress(fs, lower);
                 using var reader = new TarReader(s);
                 TarEntry? e;
                 while ((e = await reader.GetNextEntryAsync(cancellationToken: ct).ConfigureAwait(false)) is not null)
@@ -417,6 +446,7 @@ public sealed partial class FileOperationService
                     await output.WriteAsync(buf.AsMemory(0, n), ct).ConfigureAwait(false);
                     left -= n;
                     Interlocked.Add(ref job.BytesDone, n);
+                    await job.PausePointAsync(ct).ConfigureAwait(false);
                 }
                 Interlocked.Increment(ref job.FilesDone);
             }
@@ -473,6 +503,7 @@ public sealed partial class FileOperationService
                     crc.Append(buf.AsSpan(0, n));
                     await output.WriteAsync(buf.AsMemory(0, n), ct).ConfigureAwait(false);
                     Interlocked.Add(ref job.BytesDone, n);
+                    await job.PausePointAsync(ct).ConfigureAwait(false);
                 }
                 Interlocked.Increment(ref job.FilesDone);
             }
@@ -522,6 +553,7 @@ public sealed partial class FileOperationService
                         await fs.WriteAsync(buf.AsMemory(0, n), ct).ConfigureAwait(false);
                         left -= n;
                         Interlocked.Add(ref job.BytesDone, n);
+                        await job.PausePointAsync(ct).ConfigureAwait(false);
                     }
                     await fs.FlushAsync(ct).ConfigureAwait(false);
                 }
@@ -538,6 +570,92 @@ public sealed partial class FileOperationService
             try { Directory.Delete(d, false); } catch (Exception ex) { job.AddError($"{d}: {ex.Message}"); }
     });
 
+    /// <summary>7z / RAR / compressed TAR / single .bz2 .xz .lz via SharpCompress, in archive order (fast for solid archives)</summary>
+    private static async Task ExtractSharpAsync(FileJob job, string archive, string root, long before, long archiveLen, string? password,
+        Func<string, string, Task<bool>> prepare, CancellationToken ct)
+    {
+        var buf = ArrayPool<byte>.Shared.Rent(StreamBuffer);
+        try
+        {
+            if (ArchiveVfs.IsSingleCompressed(archive))
+            {
+                string target = Path.Combine(root, Path.GetFileNameWithoutExtension(archive));
+                if (!await prepare(target, archive).ConfigureAwait(false)) return;
+                await using var fs1 = new FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+                await using var input = ArchiveVfs.OpenSingle(fs1, archive);
+                await using var output = File.Create(target);
+                int n;
+                while ((n = input.Read(buf, 0, StreamBuffer)) > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    output.Write(buf, 0, n);
+                    Interlocked.Exchange(ref job.BytesDone, before + Math.Min(fs1.Position, archiveLen));
+                    await job.PausePointAsync(ct).ConfigureAwait(false);
+                }
+                Interlocked.Increment(ref job.FilesDone);
+                return;
+            }
+
+            var opts = new ReaderOptions { Password = password, LeaveStreamOpen = false };
+            IArchive arc;
+            try { arc = ArchiveFactory.Open(archive, opts); }
+            catch (Exception ex) when (password is not null && ex is not OperationCanceledException) { throw new ArchivePasswordException(true); }
+            long total = Math.Max(1, arc.TotalUncompressSize);
+            IReader reader = arc.ExtractAllEntries();
+
+            long done = 0;
+            try
+            {
+                while (reader.MoveToNextEntry())
+                {
+                    await job.PausePointAsync(ct).ConfigureAwait(false);
+                    var e = reader.Entry;
+                    if (e.Key is null) continue;
+                    var target = SafeTarget(root, e.Key);
+                    if (target is null) { job.AddError($"{e.Key}: unsafe path - skipped"); continue; }
+                    if (e.IsDirectory) { Directory.CreateDirectory(target); continue; }
+                    if (!await prepare(target, archive + "\\" + e.Key).ConfigureAwait(false)) { done += e.Size; continue; }
+                    try
+                    {
+                        using (var es = reader.OpenEntryStream())
+                        using (var o = File.Create(target))
+                        {
+                            int n;
+                            while ((n = es.Read(buf, 0, StreamBuffer)) > 0)
+                            {
+                                ct.ThrowIfCancellationRequested();
+                                o.Write(buf, 0, n);
+                                done += n;
+                                Interlocked.Exchange(ref job.BytesDone, before + Math.Min((long)((double)done / total * archiveLen), archiveLen));
+                            }
+                        }
+                        if (e.LastModifiedTime is { } mt) try { File.SetLastWriteTime(target, mt); } catch { }
+                        Interlocked.Increment(ref job.FilesDone);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        TryDelete(target);
+                        // with a wrong password, encrypted data decodes as garbage
+                        if (ArchiveVfs.IsPasswordError(ex) || (e.IsEncrypted && password is not null)) throw new ArchivePasswordException(password is not null);
+                        if (e.IsEncrypted) throw new ArchivePasswordException(false);
+                        job.AddError($"{e.Key}: {ex.Message}");
+                    }
+                }
+            }
+            finally
+            {
+                reader.Dispose();
+                arc.Dispose();
+            }
+        }
+        catch (ArchivePasswordException ex) { job.AddError($"{Path.GetFileName(archive)}: {ex.Message}"); }
+        catch (Exception ex) when (ex is not OperationCanceledException && ArchiveVfs.IsPasswordError(ex))
+        {
+            job.AddError($"{Path.GetFileName(archive)}: {(password is null ? "the archive is password protected" : "wrong password")}");
+        }
+        finally { ArrayPool<byte>.Shared.Return(buf); }
+    }
+
     /// <summary>Reports read bytes as job progress (for TarWriter)</summary>
     private sealed class ProgressStream : Stream
     {
@@ -552,12 +670,14 @@ public sealed partial class FileOperationService
         public override void Flush() { }
         public override int Read(byte[] buffer, int offset, int count)
         {
+            _job.PausePoint(_job.Cts.Token);
             int n = _inner.Read(buffer, offset, count);
             Interlocked.Add(ref _job.BytesDone, n);
             return n;
         }
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
         {
+            await _job.PausePointAsync(ct).ConfigureAwait(false);
             int n = await _inner.ReadAsync(buffer, ct).ConfigureAwait(false);
             Interlocked.Add(ref _job.BytesDone, n);
             return n;

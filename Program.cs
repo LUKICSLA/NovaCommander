@@ -8,6 +8,13 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // elevated helper for fast NTFS indexing: reads the master file table and exits
+        if (args.Length > 0 && args[0] == "--index-mft")
+        {
+            Environment.Exit(Native.NtfsMft.RunHelper(args.Skip(1)));
+            return;
+        }
+
         VelopackApp.Build().Run();
 
         var app = new App();

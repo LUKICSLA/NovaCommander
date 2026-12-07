@@ -14,7 +14,8 @@ public sealed class FileJob : ObservableObject
     {
         Kind = kind;
         Title = title;
-        CancelCommand = new RelayCommand(() => Cts.Cancel());
+        CancelCommand = new RelayCommand(() => { Cts.Cancel(); Resume(); });
+        PauseCommand = new RelayCommand(() => { if (IsPaused) Resume(); else Pause(); });
         _sw.Start();
     }
 
@@ -22,6 +23,7 @@ public sealed class FileJob : ObservableObject
     public string Title { get; }
     public CancellationTokenSource Cts { get; } = new();
     public ICommand CancelCommand { get; }
+    public ICommand PauseCommand { get; }
     public ConcurrentQueue<string> Errors { get; } = new();
 
     // ---- written by worker threads ----
@@ -51,10 +53,46 @@ public sealed class FileJob : ObservableObject
 
     public void AddError(string msg) => Errors.Enqueue(msg);
 
+    // ---- pause / resume
+    private TaskCompletionSource? _resume; // set while paused
+    private bool _isPaused;
+
+    public bool IsPaused { get => _isPaused; private set => Set(ref _isPaused, value); }
+
+    public void Pause()
+    {
+        if (IsDone || Volatile.Read(ref _resume) is not null) return;
+        _resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        IsPaused = true;
+        Status = "Paused";
+    }
+
+    public void Resume()
+    {
+        var t = Interlocked.Exchange(ref _resume, null);
+        t?.TrySetResult();
+        IsPaused = false;
+    }
+
+    /// <summary>Waits while paused (worker threads, async)</summary>
+    public Task PausePointAsync(CancellationToken ct) => Volatile.Read(ref _resume) is { } t ? t.Task.WaitAsync(ct) : Task.CompletedTask;
+
+    /// <summary>Waits while paused (blocking, e.g. inside the CopyFileEx callback)</summary>
+    public void PausePoint(CancellationToken ct) { if (Volatile.Read(ref _resume) is { } t) t.Task.Wait(ct); }
+
     /// <summary>Called by the UI timer</summary>
     public void Tick()
     {
         if (IsDone) return;
+        if (IsPaused)
+        {
+            // restart speed measurement after resume
+            _lastTime = _sw.Elapsed.TotalSeconds;
+            _lastBytes = Interlocked.Read(ref BytesDone);
+            Status = "Paused";
+            Detail = "";
+            return;
+        }
         long done = Interlocked.Read(ref BytesDone);
         long total = Interlocked.Read(ref TotalBytes);
         long files = Interlocked.Read(ref FilesDone);
@@ -93,6 +131,7 @@ public sealed class FileJob : ObservableObject
     {
         IsIndeterminate = false;
         Progress = 100;
+        Resume();
         _sw.Stop();
         string time = _sw.Elapsed.TotalSeconds < 1 ? "" : $" in {Format.Eta(_sw.Elapsed)}";
         Status = cancelled ? "Cancelled" :

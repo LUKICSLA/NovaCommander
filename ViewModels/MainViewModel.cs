@@ -22,6 +22,11 @@ public interface IDialogService
     void ShowChecksums(IReadOnlyList<(string Path, string Relative)> files, string baseDir, string suggestedName);
     void ShowVerify(string checksumFile);
     void ShowSearch(string root);
+    void ShowInstantSearch(string here);
+    void ShowDiskUsage(string path);
+    void ShowShellMenu(IReadOnlyList<string> paths);
+    void ShowReplaceInFiles(IReadOnlyList<string> paths);
+    bool ShowSettings(string? section = null);
     void ShowMultiRename(IReadOnlyList<FileItem> items, PanelViewModel panel);
     void ShowSync(string left, string right);
     void ShowDiff(string left, string right);
@@ -29,6 +34,7 @@ public interface IDialogService
     ServerProfile? ShowConnections();
     void ShowMenu(IReadOnlyList<MenuEntry> entries);
     void ShowCommandPalette();
+    CommandInfo? ShowPicker(Func<string, IReadOnlyList<CommandInfo>> query, string placeholder);
     (string User, string Password, bool Save)? Login(string title, string message, string user);
     void ShowSvnCommit(IReadOnlyList<string> paths, string wcRoot);
     void ShowSvnLog(string target);
@@ -46,6 +52,10 @@ public sealed class MainViewModel : ObservableObject
     private string? _updateVersion;
     private readonly Dictionary<string, SvnCredentials> _svnCreds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _svnTrust = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _queue = new(1, 1);
+    private readonly LinkedList<UndoAction> _undo = new();
+
+    private sealed record UndoAction(string Description, Func<Task<string?>> Run);
 
     public MainViewModel(Settings settings)
     {
@@ -55,7 +65,18 @@ public sealed class MainViewModel : ObservableObject
         _showHidden = settings.ShowHidden;
         _ops.Parallelism = Math.Clamp(settings.Parallelism, 1, 32);
         SvnService.Reset(settings.SvnPath);
+        SevenZip.Reset(settings.SevenZipPath);
+        LabelStore.Load(Path.Combine(Settings.DataFolder, "labels.json"));
+        Shelf = new ShelfStore(Path.Combine(Settings.DataFolder, "shelf.json"));
+        if (!ReferenceEquals(settings.FolderVisits.Comparer, StringComparer.OrdinalIgnoreCase))
+        {
+            var v = new Dictionary<string, FolderVisit>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in settings.FolderVisits) v.TryAdd(kv.Key, kv.Value);
+            settings.FolderVisits = v;
+        }
         Updates = new UpdateService(settings.EffectiveUpdateFeed);
+        if (settings.IndexEnabled) StartIndex();
+        ThemeManager.ApplyAccent(settings.Accent);
 
         LeftSide = new PanelSide(CreatePanel());
         RightSide = new PanelSide(CreatePanel());
@@ -94,6 +115,53 @@ public sealed class MainViewModel : ObservableObject
         ExplorerCommand = C(OpenInExplorer);
         TerminalCommand = C(OpenTerminal);
         CalcSizeCommand = C(() => Active.CalculateSizes(Active.GetTargets()));
+        CalcAllSizesCommand = C(() => Active.CalculateSizes(Active.AllItems));
+        GoToFolderCommand = C(GoToFolder);
+        LockersCommand = C(ShowLockers);
+        MoveToNewFolderCommand = A(MoveToNewFolderAsync);
+        InstantSearchCommand = C(() => Dialogs.ShowInstantSearch(Active.IsLocal && !Active.IsVirtualList ? Active.CurrentPath : ""));
+        LargestFilesCommand = C(LargestFiles);
+        PanelSearchCommand = C(() =>
+        {
+            if (!Active.IsLocal && !Active.IsVirtualList) SetActive(Inactive.IsLocal ? Inactive : Active);
+            Active.BeginSearch();
+            SearchFocusRequested?.Invoke();
+        });
+        UndoCommand = A(UndoAsync);
+        RebuildIndexCommand = C(() => { if (FileIndex.Instance.IsRunning) { FileIndex.Instance.Rebuild(); Active.Notice = "Rebuilding the file index in the background"; } else Active.Notice = "The file index is turned off"; });
+        ToggleIndexCommand = C(ToggleIndex);
+        SetLabelCommand = new RelayCommand(p => SetLabel(p as string));
+        LabeledFilesCommand = C(ShowLabeledFiles);
+        ReplaceInFilesCommand = C(() => { if (RequireLocal() && Active.GetTargets() is { Count: > 0 } t) Dialogs.ShowReplaceInFiles(t.Select(i => i.FullPath).ToList()); });
+        QuickViewPaneCommand = C(() => QuickViewPane = !QuickViewPane);
+        ThumbnailViewCommand = C(() => Active.ThumbnailView = !Active.ThumbnailView);
+        ShellMenuCommand = C(() => { if (RequireLocal() && Active.GetTargets() is { Count: > 0 } t) Dialogs.ShowShellMenu(t.Select(i => i.FullPath).ToList()); });
+        DiskUsageCommand = C(() => { if (RequireLocal() && !Active.IsVirtualList) Dialogs.ShowDiskUsage(Active.CurrentPath); });
+        RecentChangesCommand = C(RecentChanges);
+        EmptyFoldersCommand = C(EmptyFolders);
+        AddToShelfCommand = C(AddToShelf);
+        ShowShelfCommand = C(ShowShelf);
+        CopyShelfHereCommand = A(() => ShelfHereAsync(move: false));
+        MoveShelfHereCommand = A(() => ShelfHereAsync(move: true));
+        RemoveFromShelfCommand = C(RemoveFromShelf);
+        ClearShelfCommand = C(() => { Shelf.Clear(); Active.Notice = "The shelf is empty"; });
+        SmartFoldersCommand = C(ShowSmartFolders);
+        SaveSmartFolderCommand = C(SaveSmartFolder);
+        TidyCommand = C(ShowTidyMenu);
+        DuplicatesCommand = A(FindDuplicatesAsync);
+        GitChangesCommand = A(GitChangesAsync);
+        GitDiffCommand = A(GitDiffAsync);
+        GitStageCommand = A(() => GitOnTargetsAsync("Staged", GitService.StageAsync));
+        GitRestoreCommand = A(GitRestoreAsync);
+        GitCommitCommand = A(GitCommitAsync);
+        GitPullCommand = A(() => GitSimpleAsync("Pulled", GitService.PullAsync));
+        GitFetchCommand = A(() => GitSimpleAsync("Fetched", GitService.FetchAsync));
+        GitBranchCommand = A(GitSwitchBranchAsync);
+        WorkspacesCommand = C(ShowWorkspaces);
+        ClipboardCopyCommand = C(() => ClipboardSetFiles(cut: false));
+        ClipboardCutCommand = C(() => ClipboardSetFiles(cut: true));
+        PasteCommand = A(PasteAsync);
+        PauseAllCommand = C(() => { bool any = Jobs.Any(j => !j.IsDone && !j.IsPaused); foreach (var j in Jobs.Where(j => !j.IsDone)) { if (any) j.Pause(); else j.Resume(); } });
         DismissJobCommand = new RelayCommand(p => { if (p is FileJob j) Jobs.Remove(j); });
         ShowJobErrorsCommand = new RelayCommand(p => { if (p is FileJob j) ShowErrors(j); });
 
@@ -154,7 +222,9 @@ public sealed class MainViewModel : ObservableObject
         UpdateNowCommand = A(UpdateNowAsync);
         AboutCommand = C(ShowAbout);
 
-        Commands = BuildCommandList();
+        SettingsCommand = C(() => { if (Dialogs.ShowSettings()) ApplySettings(); });
+        CustomToolsCommand = C(ShowCustomTools);
+        RebuildCommands();
     }
 
     public Settings Settings { get; }
@@ -177,7 +247,99 @@ public sealed class MainViewModel : ObservableObject
     public ObservableCollection<DriveItem> Drives { get; } = new();
     public ObservableCollection<FileJob> Jobs { get; } = new();
     public bool HasJobs => Jobs.Count > 0;
-    public IReadOnlyList<CommandInfo> Commands { get; }
+    private IReadOnlyList<CommandInfo> _commands = Array.Empty<CommandInfo>();
+    /// <summary>All commands with their effective shortcuts (custom ones included)</summary>
+    public IReadOnlyList<CommandInfo> Commands { get => _commands; private set => Set(ref _commands, value); }
+
+    /// <summary>Built-in commands with their default shortcuts (for the settings window)</summary>
+    public IReadOnlyList<CommandInfo> DefaultCommands { get; private set; } = Array.Empty<CommandInfo>();
+
+    private Dictionary<string, ICommand> _gestureMap = new(StringComparer.OrdinalIgnoreCase);
+
+    public static string CommandId(CommandInfo c) => c.Group + "/" + c.Name;
+
+    /// <summary>Applies custom shortcuts and custom tools to the command list</summary>
+    public void RebuildCommands()
+    {
+        DefaultCommands = BuildCommandList();
+        var list = new List<CommandInfo>();
+        var map = new Dictionary<string, ICommand>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in DefaultCommands)
+        {
+            if (Settings.KeyBindings.TryGetValue(CommandId(c), out var g))
+            {
+                list.Add(c with { Gesture = g });
+                if (g.Length > 0) map[KeyMap.Normalize(g)] = c.Command;
+            }
+            else list.Add(c);
+        }
+        foreach (var t in Settings.CustomTools.Where(t => t.Name.Length > 0))
+        {
+            var tool = t;
+            var cmd = new RelayCommand(() => RunCustomTool(tool));
+            list.Add(new CommandInfo("Custom", tool.Name, "\uE756", tool.Gesture, cmd));
+            if (tool.Gesture.Length > 0) map[KeyMap.Normalize(tool.Gesture)] = cmd;
+        }
+        list.Add(new CommandInfo("Help", "Settings", "\uE713", Settings.KeyBindings.GetValueOrDefault("Help/Settings", "Ctrl+,"), SettingsCommand));
+        Commands = list;
+        _gestureMap = map;
+    }
+
+    /// <summary>Runs a custom shortcut; false if the key is not customized</summary>
+    public bool TryRunGesture(string gesture, bool typing)
+    {
+        if (typing && !KeyMap.AllowedWhileTyping(gesture)) return false;
+        if (!_gestureMap.TryGetValue(gesture, out var cmd)) return false;
+        cmd.Execute(null);
+        return true;
+    }
+
+    public ICommand SettingsCommand { get; }
+    public ICommand CustomToolsCommand { get; }
+
+    private ToolContext CurrentToolContext()
+    {
+        var p = Active;
+        string? current = p.SelectedItem is { IsParent: false } i ? i.FullPath : null;
+        var selected = p.GetTargets().Select(t => t.FullPath).ToList();
+        return new ToolContext(p.IsVirtualList ? "" : p.CurrentPath, Inactive.CurrentPath, current, selected);
+    }
+
+    private void RunCustomTool(CustomTool tool)
+    {
+        try { CustomTools.Run(tool, CurrentToolContext()); }
+        catch (Exception ex) { Dialogs.Info($"\"{tool.Name}\" could not be started", ex.Message); }
+    }
+
+    private void ShowCustomTools()
+    {
+        var entries = Settings.CustomTools.Where(t => t.Name.Length > 0)
+            .Select(t => { var tool = t; return new MenuEntry(tool.Name, "\uE756", () => RunCustomTool(tool), tool.Gesture); })
+            .ToList();
+        if (entries.Count > 0) entries.Add(MenuEntry.Separator);
+        entries.Add(new MenuEntry("Add or edit custom tools...", "\uE713", () => { if (Dialogs.ShowSettings("tools")) ApplySettings(); }));
+        Dialogs.ShowMenu(entries);
+    }
+
+    /// <summary>After the settings window: theme, accent, tools, index, shortcuts</summary>
+    public void ApplySettings()
+    {
+        IsDark = Settings.DarkTheme;
+        ThemeManager.ApplyAccent(Settings.Accent);
+        ShowHidden = Settings.ShowHidden;
+        _ops.Parallelism = Math.Clamp(Settings.Parallelism, 1, 32);
+        SvnService.Reset(Settings.SvnPath);
+        SevenZip.Reset(Settings.SevenZipPath);
+        if (Settings.EffectiveUpdateFeed != Updates.Feed) Updates = new UpdateService(Settings.EffectiveUpdateFeed);
+        if (IndexConfig() != _indexConfig)
+        {
+            if (Settings.IndexEnabled) StartIndex();
+            else { FileIndex.Instance.Stop(); _indexConfig = IndexConfig(); }
+        }
+        RebuildCommands();
+        Settings.Save();
+        Active.Notice = "Settings saved";
+    }
 
     public string CommandText { get => _commandText; set => Set(ref _commandText, value); }
 
@@ -201,6 +363,51 @@ public sealed class MainViewModel : ObservableObject
     public ICommand ExplorerCommand { get; }
     public ICommand TerminalCommand { get; }
     public ICommand CalcSizeCommand { get; }
+    public ICommand CalcAllSizesCommand { get; }
+    public ICommand GoToFolderCommand { get; }
+    public ICommand LockersCommand { get; }
+    public ICommand MoveToNewFolderCommand { get; }
+    public ICommand PauseAllCommand { get; }
+    public ICommand InstantSearchCommand { get; }
+    public ICommand LargestFilesCommand { get; }
+    public ICommand PanelSearchCommand { get; }
+
+    /// <summary>MainWindow moves focus to the search box of the active panel</summary>
+    public event Action? SearchFocusRequested;
+    public ICommand UndoCommand { get; }
+    public ICommand RebuildIndexCommand { get; }
+    public ICommand ToggleIndexCommand { get; }
+    public ICommand DiskUsageCommand { get; }
+    public ICommand QuickViewPaneCommand { get; }
+    public ICommand SetLabelCommand { get; }
+    public ICommand LabeledFilesCommand { get; }
+    public ICommand AddToShelfCommand { get; }
+    public ICommand ShowShelfCommand { get; }
+    public ICommand CopyShelfHereCommand { get; }
+    public ICommand MoveShelfHereCommand { get; }
+    public ICommand RemoveFromShelfCommand { get; }
+    public ICommand ClearShelfCommand { get; }
+    public ICommand SmartFoldersCommand { get; }
+    public ICommand SaveSmartFolderCommand { get; }
+    public ICommand TidyCommand { get; }
+    public ICommand DuplicatesCommand { get; }
+    public ICommand GitChangesCommand { get; }
+    public ICommand GitDiffCommand { get; }
+    public ICommand GitStageCommand { get; }
+    public ICommand GitRestoreCommand { get; }
+    public ICommand GitCommitCommand { get; }
+    public ICommand GitPullCommand { get; }
+    public ICommand GitFetchCommand { get; }
+    public ICommand GitBranchCommand { get; }
+    public ICommand ReplaceInFilesCommand { get; }
+    public ICommand ThumbnailViewCommand { get; }
+    public ICommand ShellMenuCommand { get; }
+    public ICommand RecentChangesCommand { get; }
+    public ICommand EmptyFoldersCommand { get; }
+    public ICommand WorkspacesCommand { get; }
+    public ICommand ClipboardCopyCommand { get; }
+    public ICommand ClipboardCutCommand { get; }
+    public ICommand PasteCommand { get; }
     public ICommand DismissJobCommand { get; }
     public ICommand ShowJobErrorsCommand { get; }
     public ICommand NewTabCommand { get; }
@@ -270,12 +477,15 @@ public sealed class MainViewModel : ObservableObject
     private List<CommandInfo> BuildCommandList() => new()
     {
         new("File", "Open", "\uE8E5", "Enter", OpenCommand),
+        new("File", "Windows context menu (more options)", "\uE712", "Shift+F10", ShellMenuCommand),
+        new("File", "Undo last operation", "\uE7A7", "Ctrl+Z", UndoCommand),
         new("File", "Quick view", "\uE890", "F3", ViewCommand),
         new("File", "Edit", "\uE70F", "F4", EditCommand),
         new("File", "Copy", "\uE8C8", "F5", CopyCommand),
         new("File", "Move", "\uE8DE", "F6", MoveCommand),
         new("File", "Rename", "\uE8AC", "F2", RenameCommand),
         new("File", "New folder", "\uE8F4", "F7", MkDirCommand),
+        new("File", "Move selection into a new folder", "\uE8F4", "Shift+F7", MoveToNewFolderCommand),
         new("File", "Delete to Recycle Bin", "\uE74D", "F8", DeleteCommand),
         new("File", "Delete permanently", "\uE74D", "Shift+F8", DeletePermanentCommand),
         new("File", "Secure delete (overwrite)", "\uE7BA", "Alt+Del", WipeCommand),
@@ -285,9 +495,21 @@ public sealed class MainViewModel : ObservableObject
         new("File", "Split file", "\uE8C6", "", SplitCommand),
         new("File", "Combine files (.001)", "\uE8C5", "", CombineCommand),
         new("File", "Properties", "\uE946", "Alt+Enter", PropertiesCommand),
+        new("File", "Copy to clipboard (for File Explorer and other apps)", "\uE8C8", "Ctrl+C", ClipboardCopyCommand),
+        new("File", "Cut to clipboard", "\uE8C6", "Ctrl+X", ClipboardCutCommand),
+        new("File", "Paste files, image or text", "\uE77F", "Ctrl+V", PasteCommand),
         new("File", "Copy full paths", "\uE71B", "Ctrl+Shift+C", CopyPathCommand),
         new("File", "Copy names", "\uE8C8", "Ctrl+Alt+C", CopyNamesCommand),
 
+        new("Select", "Label: red", "\uE91F", "Ctrl+1", LabelCmd("Red")),
+        new("Select", "Label: orange", "\uE91F", "Ctrl+2", LabelCmd("Orange")),
+        new("Select", "Label: yellow", "\uE91F", "Ctrl+3", LabelCmd("Yellow")),
+        new("Select", "Label: green", "\uE91F", "Ctrl+4", LabelCmd("Green")),
+        new("Select", "Label: blue", "\uE91F", "Ctrl+5", LabelCmd("Blue")),
+        new("Select", "Label: purple", "\uE91F", "Ctrl+6", LabelCmd("Purple")),
+        new("Select", "Label: gray", "\uE91F", "Ctrl+7", LabelCmd("Gray")),
+        new("Select", "Remove label", "\uE894", "Ctrl+0", LabelCmd(null)),
+        new("Select", "Show labeled files", "\uE8EC", "Ctrl+Shift+0", LabeledFilesCommand),
         new("Select", "Select by mask", "\uE710", "Num +", SelectMaskCommand),
         new("Select", "Deselect by mask", "\uE738", "Num -", UnselectMaskCommand),
         new("Select", "Select same extension", "\uE710", "Alt+Num +", SelectSameExtCommand),
@@ -303,16 +525,47 @@ public sealed class MainViewModel : ObservableObject
         new("Archives", "Extract", "\uF012", "Alt+F9", UnpackCommand),
         new("Archives", "Open as archive", "\uF012", "Ctrl+PgDn", OpenAsArchiveCommand),
 
+        new("Tools", "Search all drives in the panel (file index)", "\uE721", "Ctrl+E", PanelSearchCommand),
+        new("Tools", "Instant search window", "\uE721", "Ctrl+Shift+E", InstantSearchCommand),
+        new("Tools", "Largest files here", "\uE9D9", "Ctrl+Shift+B", LargestFilesCommand),
+        new("Tools", "Disk usage", "\uEDA2", "Ctrl+Alt+U", DiskUsageCommand),
+        new("Tools", "Recently changed files here", "\uE81C", "Ctrl+Shift+R", RecentChangesCommand),
+        new("Tools", "Empty folders here", "\uE8B7", "", EmptyFoldersCommand),
+        new("Tools", "Duplicate files here (uses the file index)", "\uE8C8", "", DuplicatesCommand),
+        new("Tools", "Tidy up this folder (sort files into subfolders)", "\uE8CB", "Ctrl+Alt+T", TidyCommand),
+        new("Tools", "Smart folders (saved searches)", "\uE8B7", "Ctrl+Alt+F", SmartFoldersCommand),
+        new("Tools", "Save current search as a smart folder", "\uE74E", "", SaveSmartFolderCommand),
+        new("Shelf", "Add to shelf", "\uE7BF", "Alt+S", AddToShelfCommand),
+        new("Shelf", "Show shelf", "\uE7BF", "Alt+Shift+S", ShowShelfCommand),
+        new("Shelf", "Copy shelf here", "\uE8C8", "", CopyShelfHereCommand),
+        new("Shelf", "Move shelf here", "\uE8DE", "", MoveShelfHereCommand),
+        new("Shelf", "Remove from shelf", "\uE738", "", RemoveFromShelfCommand),
+        new("Shelf", "Clear shelf", "\uE894", "", ClearShelfCommand),
+        new("Tools", "Rebuild file index", "\uE72C", "", RebuildIndexCommand),
+        new("Tools", "Turn file index on / off", "\uE7B3", "", ToggleIndexCommand),
         new("Tools", "Find files / duplicates", "\uE721", "Alt+F7", SearchCommand),
         new("Tools", "Synchronize folders", "\uE895", "Ctrl+Shift+S", SyncCommand),
         new("Tools", "Compare file contents", "\uE9D5", "Ctrl+Shift+D", DiffCommand),
+        new("Tools", "Find and replace in files", "\uE8EE", "Ctrl+Alt+R", ReplaceInFilesCommand),
         new("Tools", "Branch view (all files)", "\uE8FD", "Ctrl+B", BranchViewCommand),
         new("Tools", "Calculate size", "\uE9D9", "Space", CalcSizeCommand),
+        new("Tools", "Calculate all folder sizes", "\uE9D9", "Alt+Shift+Enter", CalcAllSizesCommand),
+        new("Tools", "Which program is using the file", "\uE72E", "Ctrl+Alt+L", LockersCommand),
+        new("Tools", "Pause / resume all operations", "\uE769", "Ctrl+Alt+P", PauseAllCommand),
         new("Tools", "Terminal here", "\uE756", "Ctrl+`", TerminalCommand),
         new("Tools", "Show in File Explorer", "\uEC50", "", ExplorerCommand),
 
         new("Network", "Connect (FTP / FTPS / SFTP)", "\uE774", "Ctrl+N", ConnectCommand),
         new("Network", "Disconnect", "\uE711", "Ctrl+Shift+F", DisconnectCommand),
+
+        new("Git", "Changed files", "\uE8AD", "Ctrl+Alt+G", GitChangesCommand),
+        new("Git", "Compare with last commit", "\uE9D5", "", GitDiffCommand),
+        new("Git", "Stage (git add)", "\uE710", "", GitStageCommand),
+        new("Git", "Discard changes", "\uE7A7", "", GitRestoreCommand),
+        new("Git", "Commit...", "\uE898", "", GitCommitCommand),
+        new("Git", "Pull", "\uE896", "", GitPullCommand),
+        new("Git", "Fetch", "\uE895", "", GitFetchCommand),
+        new("Git", "Switch branch...", "\uE8AB", "", GitBranchCommand),
 
         new("SVN", "Update", "\uE896", "Ctrl+Shift+U", SvnUpdateCommand),
         new("SVN", "Commit...", "\uE898", "Ctrl+Shift+K", SvnCommitCommand),
@@ -333,7 +586,11 @@ public sealed class MainViewModel : ObservableObject
         new("View", "New tab", "\uE710", "Ctrl+T", NewTabCommand),
         new("View", "Close tab", "\uE711", "Ctrl+W", CloseTabCommand),
         new("View", "Next tab", "\uE72A", "Ctrl+Tab", NextTabCommand),
+        new("View", "Go to folder (most used)", "\uE8DA", "Ctrl+G", GoToFolderCommand),
+        new("View", "Quick view in the other panel", "\uE890", "Ctrl+Q", QuickViewPaneCommand),
+        new("View", "Thumbnails / details", "\uE91B", "Ctrl+Shift+T", ThumbnailViewCommand),
         new("View", "Favorite folders", "\uE734", "Ctrl+D", HotlistCommand),
+        new("View", "Workspaces (saved tab layouts)", "\uE737", "Alt+W", WorkspacesCommand),
         new("View", "Folder history", "\uE81C", "Alt+Down", HistoryCommand),
         new("View", "Swap panels", "\uE8AB", "Ctrl+U", SwapCommand),
         new("View", "Same folder in other panel", "\uE8A0", "Ctrl+=", EqualizePanelsCommand),
@@ -342,12 +599,18 @@ public sealed class MainViewModel : ObservableObject
         new("View", "Light / dark theme", "\uE706", "Alt+T", ToggleThemeCommand),
         new("View", "Command palette", "\uE721", "Ctrl+Shift+P", PaletteCommand),
 
+        new("View", "Custom tools", "\uE756", "Alt+X", CustomToolsCommand),
         new("Help", "Check for updates", "\uE895", "", CheckUpdatesCommand),
         new("Help", "About", "\uE946", "", AboutCommand),
     };
 
     // ===================================================================== Panels and tabs
-    private PanelViewModel CreatePanel() => new(this, Drives, () => ShowHidden);
+    private PanelViewModel CreatePanel()
+    {
+        var p = new PanelViewModel(this, Drives, () => ShowHidden);
+        p.PropertyChanged += OnPanelPropertyChanged;
+        return p;
+    }
 
     public void SetActive(PanelViewModel p)
     {
@@ -360,7 +623,38 @@ public sealed class MainViewModel : ObservableObject
         {
             OnPropertyChanged(nameof(Active));
             OnPropertyChanged(nameof(IsLeftActive));
+            if (_quickViewPane) QuickViewChanged?.Invoke();
         }
+    }
+
+    // ===================================================================== Quick view pane
+    private bool _quickViewPane;
+    private DispatcherTimer? _previewTimer;
+
+    /// <summary>Ctrl+Q: the other panel shows a preview of the item under the cursor</summary>
+    public bool QuickViewPane
+    {
+        get => _quickViewPane;
+        set { if (Set(ref _quickViewPane, value)) QuickViewChanged?.Invoke(); }
+    }
+
+    /// <summary>MainWindow updates the preview pane (side, content)</summary>
+    public event Action? QuickViewChanged;
+
+    /// <summary>Path for the preview pane: the item under the cursor in the active panel</summary>
+    public string? PreviewPath => Active is { IsLocal: true } p && p.SelectedItem is { IsParent: false } i ? i.FullPath : null;
+
+    private void OnPanelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (!_quickViewPane || e.PropertyName != nameof(PanelViewModel.SelectedItem) || !ReferenceEquals(sender, Active)) return;
+        // wait until the cursor rests, so holding an arrow key does not load every file
+        _previewTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(140), DispatcherPriority.Background, (_, _) =>
+        {
+            _previewTimer!.Stop();
+            QuickViewChanged?.Invoke();
+        }, _ui);
+        _previewTimer.Stop();
+        _previewTimer.Start();
     }
 
     private void NewTab()
@@ -464,6 +758,8 @@ public sealed class MainViewModel : ObservableObject
             if (w.WindowState == WindowState.Normal) { Settings.Width = w.Width; Settings.Height = w.Height; }
         }
         Settings.Save();
+        LabelStore.Save();
+        FileIndex.Instance.SaveAll();
     }
 
     // ===================================================================== Drives
@@ -518,11 +814,30 @@ public sealed class MainViewModel : ObservableObject
         return false;
     }
 
+    /// <summary>Runs a job now or after the previously queued jobs finish</summary>
+    public async Task RunJobAsync(FileJob job, Func<Task> start, bool queued)
+    {
+        if (!queued) { await RunJobAsync(job, start()); return; }
+        Jobs.Add(job);
+        _jobTimer.Start();
+        job.Phase = "Queued";
+        try { await _queue.WaitAsync(job.Cts.Token); }
+        catch (OperationCanceledException) { job.Complete(cancelled: true); _ = RemoveLaterAsync(job); return; }
+        FileIndex.Instance.BeginBulk();
+        try { await start(); }
+        finally { _queue.Release(); FileIndex.Instance.EndBulk(); }
+        job.Tick();
+        if (job.HasErrors) ShowErrors(job);
+        else _ = RemoveLaterAsync(job);
+    }
+
     public async Task RunJobAsync(FileJob job, Task work)
     {
         Jobs.Add(job);
         _jobTimer.Start();
-        await work;
+        FileIndex.Instance.BeginBulk(); // index applies the changes once the job is done
+        try { await work; }
+        finally { FileIndex.Instance.EndBulk(); }
         job.Tick();
         if (job.HasErrors) ShowErrors(job);
         else _ = RemoveLaterAsync(job);
@@ -583,9 +898,15 @@ public sealed class MainViewModel : ObservableObject
         if (targets.Count == 0) return;
 
         string verb = move ? "Move" : "Copy";
-        var dest = Dialogs.Prompt(verb, $"{verb} {Describe(targets)} to:", dstPanel.CurrentPath, verb);
-        if (string.IsNullOrWhiteSpace(dest)) return;
-        dest = dest.Trim().Trim('"');
+        bool local = src.Vfs is null && dstPanel.Vfs is null;
+        var r = Dialogs.PromptEx(verb, $"{verb} {Describe(targets)} to:", dstPanel.CurrentPath,
+            new[] { "Start now", "Add to queue (runs after other queued operations)" }, 0,
+            local ? "Verify copied files (re-read from disk and compare)" : null, local && Settings.VerifyCopy, verb);
+        if (r is null || string.IsNullOrWhiteSpace(r.Value.Text)) return;
+        var dest = r.Value.Text.Trim().Trim('"');
+        bool queued = r.Value.Choice == 1;
+        bool verify = local && r.Value.Check;
+        if (local) Settings.VerifyCopy = r.Value.Check;
 
         IVfs? dstVfs = ResolveVfs(dest) ?? (dstPanel.Vfs is { } dv && dv.Owns(dest) ? dv : null);
         IVfs? srcVfs = src.Vfs;
@@ -606,12 +927,16 @@ public sealed class MainViewModel : ObservableObject
                 Directory.CreateDirectory(dest);
             }
             catch (Exception ex) { Dialogs.Info("Error", ex.Message); return; }
-            await RunJobAsync(job, _ops.CopyOrMoveAsync(job, targets.Select(t => t.FullPath).ToList(), dest, move, ResolveConflictAsync));
+            var paths = targets.Select(t => t.FullPath).ToList();
+            var before = SnapshotTargets(paths, dest);
+            await RunJobAsync(job, () => _ops.CopyOrMoveAsync(job, paths, dest, move, ResolveConflictAsync, verify), queued);
+            RecordTransferUndo(before, dest, move);
         }
         else
         {
-            await RunJobAsync(job, _ops.TransferAsync(job, srcVfs ?? LocalVfs.Instance,
-                targets.Select(t => (t.FullPath, t.IsDirectory)).ToList(), dstVfs ?? LocalVfs.Instance, dest, move, ResolveConflictAsync));
+            var items = targets.Select(t => (t.FullPath, t.IsDirectory)).ToList();
+            await RunJobAsync(job, () => _ops.TransferAsync(job, srcVfs ?? LocalVfs.Instance,
+                items, dstVfs ?? LocalVfs.Instance, dest, move, ResolveConflictAsync), queued);
         }
         src.MarkAll(false);
         RefreshBoth();
@@ -624,7 +949,11 @@ public sealed class MainViewModel : ObservableObject
         string desc = paths.Count == 1 ? $"\"{Path.GetFileName(paths[0])}\"" : Format.Items(paths.Count);
         var job = new FileJob(move ? JobKind.Move : JobKind.Copy, $"{(move ? "Moving" : "Copying")} {desc} -> {dest}");
         if (dstVfs is null)
+        {
+            var before = SnapshotTargets(paths, dest);
             await RunJobAsync(job, _ops.CopyOrMoveAsync(job, paths, dest, move, ResolveConflictAsync));
+            RecordTransferUndo(before, dest, move);
+        }
         else if (dstVfs.CanWrite)
             await RunJobAsync(job, _ops.TransferAsync(job, LocalVfs.Instance, paths.Select(p => (p, Directory.Exists(p))).ToList(),
                 dstVfs, dest, move, ResolveConflictAsync));
@@ -694,8 +1023,19 @@ public sealed class MainViewModel : ObservableObject
                 return;
             }
             var full = Path.GetFullPath(Path.Combine(p.CurrentPath, name));
-            Directory.CreateDirectory(full);
             var first = Path.GetRelativePath(p.CurrentPath, full).Split(Path.DirectorySeparatorChar)[0];
+            string top = Path.Combine(p.CurrentPath, first);
+            bool existed = Directory.Exists(top);
+            Directory.CreateDirectory(full);
+            if (!existed)
+                PushUndo($"new folder \"{first}\"", () =>
+                {
+                    if (!Directory.Exists(top)) return Task.FromResult<string?>(null);
+                    if (Directory.EnumerateFiles(top, "*", SearchOption.AllDirectories).Any())
+                        return Task.FromResult<string?>($"\"{first}\" is no longer empty, so it was kept.");
+                    Directory.Delete(top, recursive: true);
+                    return Task.FromResult<string?>(null);
+                });
             await p.NavigateAsync(p.CurrentPath, first, false);
         }
         catch (Exception ex) { Dialogs.Info("The folder could not be created", ex.Message); }
@@ -741,10 +1081,28 @@ public sealed class MainViewModel : ObservableObject
                 else Directory.Move(item.FullPath, target);
             }
             else File.Move(item.FullPath, target);
+            string original = item.FullPath;
+            bool isDir = item.IsDirectory;
+            LabelStore.Move(original, target);
+            Shelf.Move(original, target);
+            PushUndo($"rename to \"{newName}\"", () =>
+            {
+                LabelStore.Move(target, original);
+                Shelf.Move(target, original);
+                if (!isDir) File.Move(target, original);
+                else if (caseOnly)
+                {
+                    string tmp = Path.Combine(dir, Guid.NewGuid().ToString("N"));
+                    Directory.Move(target, tmp);
+                    Directory.Move(tmp, original);
+                }
+                else Directory.Move(target, original);
+                return Task.FromResult<string?>(null);
+            });
             if (p.IsVirtualList) await p.RefreshAsync();
             else await p.NavigateAsync(p.CurrentPath, Path.GetFileName(target), false);
         }
-        catch (Exception ex) { Dialogs.Info("Rename failed", ex.Message); }
+        catch (Exception ex) { Dialogs.Info("Rename failed", LockInfo.Describe(ex, item.FullPath)); }
     }
 
     // ===================================================================== View, edit, VFS files
@@ -940,6 +1298,801 @@ public sealed class MainViewModel : ObservableObject
         Dialogs.ShowMultiRename(targets, p);
     }
 
+    // ===================================================================== Go to folder, lockers, new folder from selection
+    public void RecordVisit(string path) => FolderFrecency.Record(Settings.FolderVisits, path, DateTime.UtcNow);
+
+    private void GoToFolder()
+    {
+        var now = DateTime.UtcNow;
+        foreach (var gone in Settings.FolderVisits.Keys.Where(k => !k.StartsWith(@"\\") && !Directory.Exists(k)).ToList())
+            Settings.FolderVisits.Remove(gone);
+
+        CommandInfo Entry(string p, string tag) => new(Path.GetFileName(Path.TrimEndingDirectorySeparator(p)) is { Length: > 0 } n ? n : p, p,
+            "\uE8B7", tag, new RelayCommand(() => _ = Active.NavigateAsync(p)));
+
+        IReadOnlyList<CommandInfo> Query(string q)
+        {
+            var list = FolderFrecency.Query(Settings.FolderVisits, q, now).Take(200).Select(p => Entry(p, "")).ToList();
+            // not visited yet: folders from the file index
+            if (q.Trim().Length >= 2 && list.Count < 30 && FileIndex.Instance.IsReady)
+            {
+                var seen = new HashSet<string>(list.Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+                foreach (var h in FileIndex.Instance.Search("folder: " + q, 60, CancellationToken.None))
+                    if (seen.Add(h.FullPath)) list.Add(Entry(h.FullPath, "index"));
+            }
+            return list;
+        }
+
+        var pick = Dialogs.ShowPicker(Query, "Type parts of a folder path, e.g. \"proj nova\"");
+        pick?.Command.Execute(null);
+    }
+
+    private void ShowLockers()
+    {
+        var p = Active;
+        if (!RequireLocal(p)) return;
+        var files = p.GetTargets().Where(t => !t.IsDirectory).Select(t => t.FullPath).ToList();
+        if (files.Count == 0) { p.Notice = "Put the cursor on a file (or select files)."; return; }
+
+        var lockers = LockInfo.GetLockers(files);
+        if (lockers.Count == 0)
+        {
+            Dialogs.Info("Not in use", files.Count == 1 ? "No program is using this file." : "No program is using these files.");
+            return;
+        }
+        string list = string.Join("\n", lockers.Select(l => $"{l.Name}  (PID {l.Pid}){(l.ExePath is null ? "" : "\n    " + l.ExePath)}"));
+        if (Dialogs.Ask("File in use", $"{list}\n\nEnding a program discards its unsaved work.", 1, 1, "End process", "Close") != 0) return;
+
+        var failed = new List<string>();
+        foreach (var l in lockers)
+        {
+            try { using var proc = Process.GetProcessById(l.Pid); proc.Kill(); proc.WaitForExit(3000); }
+            catch (Exception ex) { failed.Add($"{l.Name}: {ex.Message}"); }
+        }
+        if (failed.Count > 0) Dialogs.Info("Some programs could not be ended", string.Join("\n", failed));
+        else p.Notice = "Programs ended";
+    }
+
+    private async Task MoveToNewFolderAsync()
+    {
+        var p = Active;
+        if (!RequireLocal(p) || p.IsVirtualList) return;
+        var targets = p.GetTargets();
+        if (targets.Count == 0) return;
+        string suggestion = targets.Count == 1 ? Path.GetFileNameWithoutExtension(targets[0].Name) : "New folder";
+        var name = Dialogs.Prompt("Move into a new folder", $"Move {Describe(targets)} into a new folder named:", suggestion, "Move");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        string dest;
+        try
+        {
+            dest = Path.GetFullPath(Path.Combine(p.CurrentPath, name.Trim()));
+            if (targets.Any(t => string.Equals(t.FullPath, dest, StringComparison.OrdinalIgnoreCase)))
+            {
+                Dialogs.Info("Name already used", "The new folder cannot have the same name as a moved item.");
+                return;
+            }
+            Directory.CreateDirectory(dest);
+        }
+        catch (Exception ex) { Dialogs.Info("The folder could not be created", ex.Message); return; }
+
+        var job = new FileJob(JobKind.Move, $"Moving {Describe(targets)} -> {Path.GetFileName(dest)}");
+        var moved = targets.Select(t => t.FullPath).ToList();
+        var before = SnapshotTargets(moved, dest);
+        await RunJobAsync(job, _ops.CopyOrMoveAsync(job, moved, dest, true, ResolveConflictAsync));
+        RecordTransferUndo(before, dest, true, removeIfEmpty: dest);
+        p.MarkAll(false);
+        await p.NavigateAsync(p.CurrentPath, Path.GetRelativePath(p.CurrentPath, dest).Split(Path.DirectorySeparatorChar)[0], false);
+        _ = Inactive.RefreshAsync();
+    }
+
+    // ===================================================================== File index
+    private string _indexConfig = "";
+    private string IndexConfig() => $"{Settings.IndexEnabled}|{string.Join(";", Settings.IndexDrives)}|{Settings.IndexCheckAfterHours}|{Settings.IndexFastNtfs}";
+
+    private void StartIndex()
+    {
+        _indexConfig = IndexConfig();
+        var roots = Settings.IndexDrives.Count > 0 ? Settings.IndexDrives : FileIndex.DefaultRoots();
+        var cache = Settings.IsPortable
+            ? Path.Combine(Settings.DataFolder, "Index")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NovaCommander", "Index");
+        FileIndex.Instance.Start(roots, cache, TimeSpan.FromSeconds(20), Settings.IndexCheckAfterHours, Settings.IndexFastNtfs);
+    }
+
+    private void ToggleIndex()
+    {
+        Settings.IndexEnabled = !Settings.IndexEnabled;
+        if (Settings.IndexEnabled) { StartIndex(); Active.Notice = "File index turned on - building in the background"; }
+        else { FileIndex.Instance.Stop(); Active.Notice = "File index turned off"; }
+        Settings.Save();
+    }
+
+    private void LargestFiles()
+    {
+        var p = Active;
+        if (!RequireLocal(p) || p.IsVirtualList) return;
+        var hits = FileIndex.Instance.Largest(p.CurrentPath, 500);
+        if (hits is null)
+        {
+            p.Notice = FileIndex.Instance.IsRunning ? "The file index for this drive is not ready yet" : "Turn on the file index first (command palette: Turn file index on / off)";
+            return;
+        }
+        string root = p.CurrentPath;
+        var items = hits.Select(h =>
+        {
+            var it = new FileItem(h.Name, h.FullPath, false, h.Size, h.Modified, FileAttributes.Normal);
+            var rel = Path.GetRelativePath(root, h.FullPath);
+            it.DisplayName = it.Extension.Length > 0 ? rel[..^(it.Extension.Length + 1)] : rel;
+            return it;
+        }).ToList();
+        p.LoadVirtual($"Largest files: {root}", items);
+        p.SortBy(SortColumn.Size, ascending: false);
+    }
+
+    private bool IndexReadyFor(PanelViewModel p, out string root)
+    {
+        root = p.CurrentPath;
+        if (!RequireLocal(p) || p.IsVirtualList) return false;
+        if (FileIndex.Instance.FolderSize(root) is not null) return true;
+        p.Notice = FileIndex.Instance.IsRunning ? "The file index for this drive is not ready yet" : "Turn on the file index first (command palette: Turn file index on / off)";
+        return false;
+    }
+
+    private List<FileItem> ToItems(IEnumerable<IndexHit> hits, string root) => hits.Select(h =>
+    {
+        var it = new FileItem(h.Name, h.FullPath, h.IsDirectory, h.Size, h.Modified, h.IsDirectory ? FileAttributes.Directory : FileAttributes.Normal);
+        var rel = Path.GetRelativePath(root, h.FullPath);
+        it.DisplayName = !h.IsDirectory && it.Extension.Length > 0 ? rel[..^(it.Extension.Length + 1)] : rel;
+        return it;
+    }).ToList();
+
+    private void RecentChanges()
+    {
+        var p = Active;
+        if (!IndexReadyFor(p, out var root)) return;
+        var hits = FileIndex.Instance.Newest(root, 500) ?? new();
+        p.LoadVirtual($"Recently changed: {root}", ToItems(hits, root));
+        p.SortBy(SortColumn.Date, ascending: false);
+    }
+
+    private void EmptyFolders()
+    {
+        var p = Active;
+        if (!IndexReadyFor(p, out var root)) return;
+        var hits = FileIndex.Instance.EmptyFolders(root) ?? new();
+        if (hits.Count == 0) { p.Notice = "No empty folders here"; return; }
+        p.LoadVirtual($"Empty folders ({hits.Count}): {root}", ToItems(hits, root));
+        p.Notice = "Select all (Ctrl+A) and press F8 to move them to the Recycle Bin";
+    }
+
+    // ===================================================================== Color labels
+    private ICommand LabelCmd(string? color) => new RelayCommand(() => SetLabel(color));
+
+    /// <summary>Labels the selected items; the same color again removes it</summary>
+    private void SetLabel(string? color)
+    {
+        var p = Active;
+        if (!RequireLocal(p)) return;
+        var targets = p.GetTargets();
+        if (targets.Count == 0) return;
+        bool remove = color is null || targets.All(t => string.Equals(t.Label, color, StringComparison.OrdinalIgnoreCase));
+        foreach (var t in targets)
+        {
+            t.Label = remove ? null : color;
+            LabelStore.Set(t.FullPath, t.Label);
+        }
+        p.Notice = remove ? "Label removed" : $"Label: {color!.ToLowerInvariant()}";
+    }
+
+    private void ShowLabeledFiles()
+    {
+        var entries = new List<MenuEntry> { new("All labeled files", "\uE8EC", () => LoadLabeled(null)) };
+        foreach (var c in LabelStore.Colors) { var color = c; entries.Add(new MenuEntry(color, "\uE91F", () => LoadLabeled(color))); }
+        Dialogs.ShowMenu(entries);
+    }
+
+    private void LoadLabeled(string? color)
+    {
+        var list = LabelStore.All(color);
+        if (list.Count == 0) { Active.Notice = "No labeled files yet - label files with Ctrl+1 ... Ctrl+7"; return; }
+        var items = list.Select(x =>
+        {
+            FileItem it;
+            if (Directory.Exists(x.Path)) it = new FileItem(Path.GetFileName(x.Path), x.Path, true, -1, Directory.GetLastWriteTime(x.Path), FileAttributes.Directory);
+            else { var fi = new FileInfo(x.Path); it = new FileItem(fi.Name, fi.FullName, false, fi.Length, fi.LastWriteTime, fi.Attributes); }
+            it.Label = x.Color;
+            it.DisplayName = !it.IsDirectory && it.Extension.Length > 0 ? x.Path[..^(it.Extension.Length + 1)] : x.Path;
+            return it;
+        }).ToList();
+        Active.LoadVirtual($"Labeled files{(color is null ? "" : ": " + color.ToLowerInvariant())} ({items.Count})", items);
+    }
+
+    // ===================================================================== Shelf
+    /// <summary>Files collected from different folders, to copy, move or pack them together</summary>
+    public ShelfStore Shelf { get; }
+
+    private void AddToShelf()
+    {
+        var p = Active;
+        if (!RequireLocal(p)) return;
+        var targets = p.GetTargets();
+        if (targets.Count == 0) return;
+        int n = Shelf.Add(targets.Select(t => t.FullPath));
+        p.Notice = (n == 0 ? "Already on the shelf" : $"Added {Format.Items(n)} to the shelf") + $" - {Format.Items(Shelf.Count)} in total (Alt+Shift+S shows it)";
+        p.MarkAll(false);
+    }
+
+    private void ShowShelf()
+    {
+        int gone = Shelf.Prune();
+        if (Shelf.Count == 0) { Active.Notice = "The shelf is empty - put files on it with Alt+S"; return; }
+        var p = Active.IsLocal || Active.IsVirtualList ? Active : Inactive;
+        if (!ReferenceEquals(p, Active)) SetActive(p);
+        p.LoadVirtual($"Shelf ({Shelf.Count})", ItemsFor(Shelf.Items));
+        p.Notice = (gone > 0 ? $"{Format.Items(gone)} no longer exist and were removed. " : "")
+            + "Copy with F5, move with F6, pack with Alt+F5 - or use Copy / Move shelf here from the palette";
+    }
+
+    private static List<FileItem> ItemsFor(IEnumerable<string> paths)
+    {
+        var list = new List<FileItem>();
+        foreach (var x in paths)
+        {
+            try
+            {
+                FileItem it;
+                if (Directory.Exists(x)) it = new FileItem(Path.GetFileName(x), x, true, -1, Directory.GetLastWriteTime(x), FileAttributes.Directory);
+                else if (File.Exists(x)) { var fi = new FileInfo(x); it = new FileItem(fi.Name, fi.FullName, false, fi.Length, fi.LastWriteTime, fi.Attributes); }
+                else continue;
+                it.Label = LabelStore.Get(x);
+                it.DisplayName = !it.IsDirectory && it.Extension.Length > 0 ? x[..^(it.Extension.Length + 1)] : x;
+                list.Add(it);
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    /// <summary>Copies or moves everything on the shelf into the folder of the active panel</summary>
+    private async Task ShelfHereAsync(bool move)
+    {
+        Shelf.Prune();
+        if (Shelf.Count == 0) { Active.Notice = "The shelf is empty - put files on it with Alt+S"; return; }
+        var p = Active.IsVirtualList ? Inactive : Active;
+        if (!RequireLocal(p) || p.IsVirtualList) { Active.Notice = "Open the target folder in a panel first"; return; }
+        var dest = p.CurrentPath;
+        var paths = Shelf.Items.ToList();
+        string verb = move ? "Move" : "Copy";
+        if (Dialogs.Ask($"{verb} shelf here", $"{verb} {Format.Items(paths.Count)} from the shelf to\n{dest}?", 0, 1, verb, "Cancel") != 0) return;
+        await DropAsync(paths, dest, move);
+        if (move) Shelf.Clear();
+        p.Notice = move ? "Moved - the shelf is empty now" : "Copied - the files stay on the shelf";
+    }
+
+    private void RemoveFromShelf()
+    {
+        var p = Active;
+        var targets = p.GetTargets();
+        if (targets.Count == 0) return;
+        int n = Shelf.Remove(targets.Select(t => t.FullPath));
+        p.Notice = $"Removed {Format.Items(n)} from the shelf";
+        if (p.IsVirtualList && p.PathInput.StartsWith("Shelf", StringComparison.Ordinal)) ShowShelf();
+    }
+
+    // ===================================================================== Smart folders
+    private void ShowSmartFolders()
+    {
+        var entries = new List<MenuEntry>();
+        foreach (var f in Settings.SmartFolders.Where(f => f.Query.Length > 0))
+        {
+            var sf = f;
+            entries.Add(new MenuEntry(sf.Name, "\uE8B7", () => OpenSmartFolder(sf), sf.Folder.Length > 0 ? "in " + Path.GetFileName(Path.TrimEndingDirectorySeparator(Environment.ExpandEnvironmentVariables(sf.Folder))) : ""));
+        }
+        if (entries.Count > 0) entries.Add(MenuEntry.Separator);
+        entries.Add(new MenuEntry("Save current search as a smart folder...", "\uE74E", SaveSmartFolder));
+        if (Settings.SmartFolders.Count > 0) entries.Add(new MenuEntry("Delete a smart folder...", "\uE74D", DeleteSmartFolder));
+        Dialogs.ShowMenu(entries);
+    }
+
+    private void OpenSmartFolder(SmartFolder sf)
+    {
+        if (!FileIndex.Instance.IsRunning) { Active.Notice = "Smart folders use the file index - turn it on first (command palette: Turn file index on / off)"; return; }
+        if (!Active.IsLocal && !Active.IsVirtualList) SetActive(Inactive.IsLocal ? Inactive : Active);
+        string? folder = sf.Folder.Length > 0 ? Path.GetFullPath(Environment.ExpandEnvironmentVariables(sf.Folder)) : null;
+        Active.OpenSearch(sf.Query, folder);
+        SearchFocusRequested?.Invoke();
+    }
+
+    private void SaveSmartFolder()
+    {
+        var p = Active;
+        if (!p.IsSearchMode || p.SearchText.Trim().Length == 0) { p.Notice = "Search first (Ctrl+E), then save the search as a smart folder"; return; }
+        var name = Dialogs.Prompt("Save smart folder", $"Name for the search \"{p.SearchText.Trim()}\":", p.SearchText.Trim(), "Save");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        Settings.SmartFolders.RemoveAll(f => f.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase));
+        Settings.SmartFolders.Add(new SmartFolder { Name = name.Trim(), Query = p.SearchText.Trim(), Folder = p.SearchHere ? p.SearchFolder : "" });
+        Settings.Save();
+        p.Notice = $"Saved - open it with Ctrl+Alt+F";
+    }
+
+    private void DeleteSmartFolder()
+    {
+        var entries = Settings.SmartFolders.Select(f =>
+        {
+            var sf = f;
+            return new MenuEntry(sf.Name, "\uE74D", () => { Settings.SmartFolders.Remove(sf); Settings.Save(); Active.Notice = $"Smart folder \"{sf.Name}\" deleted"; });
+        }).ToList();
+        Dialogs.ShowMenu(entries);
+    }
+
+    // ===================================================================== Tidy up
+    private void ShowTidyMenu()
+    {
+        var p = Active;
+        if (!RequireLocal(p) || p.IsVirtualList) return;
+        Dialogs.ShowMenu(new List<MenuEntry>
+        {
+            new("By type (Images, Documents, Videos...)", "\uE8CB", () => Tidy(TidyMode.ByType)),
+            new("By month (2026-12, 2026-11...)", "\uE787", () => Tidy(TidyMode.ByMonth)),
+            new("By extension (PDF, JPG...)", "\uE8A5", () => Tidy(TidyMode.ByExtension)),
+        });
+    }
+
+    private void Tidy(TidyMode mode)
+    {
+        var p = Active;
+        var dir = p.CurrentPath;
+        List<TidyMove> plan;
+        try { plan = TidyService.Plan(dir, mode); }
+        catch (Exception ex) { Dialogs.Info("Tidy up", ex.Message); return; }
+        if (plan.Count == 0) { p.Notice = "Nothing to tidy up - there are no loose files here"; return; }
+        var summary = string.Join("\n", plan.GroupBy(m => m.Folder).OrderByDescending(g => g.Count()).ThenBy(g => g.Key)
+            .Take(12).Select(g => $"  {g.Key}  -  {Format.Items(g.Count())}"));
+        int folders = plan.Select(m => m.Folder).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        if (folders > 12) summary += $"\n  ... and {folders - 12} more folders";
+        if (Dialogs.Ask("Tidy up", $"Move {Format.Items(plan.Count)} into subfolders of\n{dir}\n\n{summary}\n\nUndo (Ctrl+Z) puts everything back.", 0, 1, "Tidy up", "Cancel") != 0)
+            return;
+        var (done, error) = TidyService.Apply(plan);
+        foreach (var m in done) { LabelStore.Move(m.Source, m.Target); Shelf.Move(m.Source, m.Target); }
+        if (done.Count > 0)
+            PushUndo($"tidy up of {Path.GetFileName(Path.TrimEndingDirectorySeparator(dir))}", () => Task.Run(() =>
+            {
+                foreach (var m in done) { LabelStore.Move(m.Target, m.Source); Shelf.Move(m.Target, m.Source); }
+                return TidyService.Undo(done);
+            }));
+        p.Notice = error is null ? $"Tidied up: {Format.Items(done.Count)} moved into {folders} folders (Ctrl+Z to undo)" : "⚠ " + error;
+        RefreshBoth();
+    }
+
+    // ===================================================================== Duplicates
+    private CancellationTokenSource? _dupCts;
+
+    private async Task FindDuplicatesAsync()
+    {
+        var p = Active;
+        if (!RequireLocal(p) || p.IsVirtualList) return;
+        var root = p.CurrentPath;
+        var r = Dialogs.PromptEx("Duplicate files", $"Find files with identical content below\n{root}\n\nSkip files smaller than:", "1 MB",
+            null, 0, null, false, "Find");
+        if (r is null) return;
+        long minSize = Format.ParseSize(r.Value.Text.Replace(" ", "")) ?? 1;
+
+        _dupCts?.Cancel();
+        var cts = _dupCts = new CancellationTokenSource();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var progress = new Progress<(long Done, long Total)>(x =>
+        {
+            if (!cts.IsCancellationRequested && x.Total > 0) p.Notice = $"Comparing contents... {x.Done * 100 / x.Total}%";
+        });
+        p.Notice = "Looking for files of the same size...";
+        List<DuplicateGroup> groups;
+        bool fromIndex;
+        try
+        {
+            (groups, fromIndex) = await Task.Run(() =>
+            {
+                var candidates = FileIndex.Instance.SameSizeFiles(root, minSize);
+                bool idx = candidates is not null;
+                var list = DuplicateFinder.Find(candidates ?? DuplicateFinder.Walk(root, cts.Token), minSize, progress, cts.Token);
+                return (list, idx);
+            }, cts.Token);
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex) { p.Notice = "⚠ " + ex.Message; return; }
+        if (cts.IsCancellationRequested) return;
+        if (groups.Count == 0) { p.Notice = $"No duplicate files found ({sw.Elapsed.TotalSeconds:0.0} s)"; return; }
+
+        // the oldest copy of each group stays unselected, the others are selected for deleting
+        var keep = new HashSet<string>(groups.Select(g => g.Files[0].Path), StringComparer.OrdinalIgnoreCase);
+        var items = new List<FileItem>();
+        foreach (var g in groups)
+            foreach (var f in g.Files)
+            {
+                var it = new FileItem(Path.GetFileName(f.Path), f.Path, false, f.Size, f.Modified, FileAttributes.Normal);
+                var rel = Path.GetRelativePath(root, f.Path);
+                it.DisplayName = it.Extension.Length > 0 ? rel[..^(it.Extension.Length + 1)] : rel;
+                it.Label = LabelStore.Get(f.Path);
+                items.Add(it);
+            }
+        long wasted = groups.Sum(g => g.Wasted);
+        p.LoadVirtual($"Duplicates ({groups.Count} groups): {root}", items, it => !keep.Contains(it.FullPath));
+        p.SortBy(SortColumn.Size, ascending: false);
+        p.Notice = $"{Format.Size(wasted)} can be freed - the oldest copy of each file is not selected. F8 deletes the selected copies"
+            + (fromIndex ? "" : " (tip: with the file index on this is much faster)");
+    }
+
+    // ===================================================================== Git
+    private bool RequireGit(PanelViewModel p)
+    {
+        if (!GitService.Available) { p.Notice = "⚠ git was not found - install Git for Windows (git-scm.com)"; return false; }
+        if (p.IsGit) return true;
+        p.Notice = "This folder is not in a Git repository";
+        return false;
+    }
+
+    private async Task GitChangesAsync()
+    {
+        var p = Active;
+        if (!RequireGit(p)) return;
+        var root = p.GitRoot!;
+        try
+        {
+            var status = await GitService.StatusAsync(root);
+            var entries = status.Entries.Where(e => e.State is not SvnState.Ignored).ToList();
+            if (entries.Count == 0) { p.Notice = "No changes - the working tree is clean"; return; }
+            var items = new List<FileItem>();
+            int missing = 0;
+            foreach (var e in entries)
+            {
+                var list = ItemsFor(new[] { e.Path });
+                if (list.Count == 0) { missing++; continue; }
+                var it = list[0];
+                var rel = Path.GetRelativePath(root, e.Path);
+                it.DisplayName = !it.IsDirectory && it.Extension.Length > 0 ? rel[..^(it.Extension.Length + 1)] : rel;
+                it.Svn = e.State;
+                items.Add(it);
+            }
+            p.LoadVirtual($"Git changes: {status.Branch}", items, gitRoot: root);
+            p.Notice = missing > 0 ? $"{Format.Items(missing)} deleted (not shown)" : "";
+        }
+        catch (Exception ex) { p.Notice = "⚠ " + ex.Message; }
+    }
+
+    private async Task GitDiffAsync()
+    {
+        var p = Active;
+        if (!RequireGit(p)) return;
+        if (p.SelectedItem is not { IsDirectory: false, IsParent: false } f) { p.Notice = "Put the cursor on a file"; return; }
+        if (f.Svn is SvnState.Unversioned or SvnState.Added) { p.Notice = "This file is not committed yet"; return; }
+        try { Dialogs.ShowDiff(await GitService.ShowHeadToTempAsync(p.GitRoot!, f.FullPath), f.FullPath); }
+        catch (Exception ex) { Dialogs.Info("Comparison with the last commit failed", ex.Message); }
+    }
+
+    private async Task GitOnTargetsAsync(string title, Func<string, IEnumerable<string>, CancellationToken, Task<GitResult>> op)
+    {
+        var p = Active;
+        if (!RequireGit(p)) return;
+        var targets = p.GetTargets().Select(t => t.FullPath).ToList();
+        if (targets.Count == 0) return;
+        try
+        {
+            var r = await op(p.GitRoot!, targets, default);
+            p.Notice = r.Ok ? title + " ✓" : "⚠ " + r.Message.Split('\n')[0];
+        }
+        catch (Exception ex) { p.Notice = "⚠ " + ex.Message; }
+        await p.RefreshAsync();
+    }
+
+    private async Task GitRestoreAsync()
+    {
+        var p = Active;
+        if (!RequireGit(p)) return;
+        var targets = p.GetTargets();
+        if (targets.Count == 0) return;
+        if (targets.Any(t => t.Svn == SvnState.Unversioned)) { p.Notice = "Untracked files have no committed version - delete them instead"; return; }
+        if (Dialogs.Ask("Discard changes", $"Restore {Describe(targets)} to the last commit?\nYour local changes are lost.", 1, 1, "Discard", "Cancel") != 0) return;
+        await GitOnTargetsAsync("Changes discarded", GitService.RestoreAsync);
+    }
+
+    private async Task GitSimpleAsync(string title, Func<string, CancellationToken, Task<GitResult>> op)
+    {
+        var p = Active;
+        if (!RequireGit(p)) return;
+        p.Notice = title.TrimEnd('d', 'e') + "ing...";
+        try
+        {
+            var r = await op(p.GitRoot!, default);
+            p.Notice = r.Ok ? title + " ✓" : "⚠ " + r.Message.Split('\n')[0];
+        }
+        catch (Exception ex) { p.Notice = "⚠ " + ex.Message; }
+        await p.RefreshAsync();
+    }
+
+    private async Task GitCommitAsync()
+    {
+        var p = Active;
+        if (!RequireGit(p)) return;
+        var r = Dialogs.PromptEx("Git commit", $"Commit message ({p.SvnText}):", "",
+            new[] { "Commit all changes in tracked files", "Commit only staged changes (git add)" }, 0, null, false, "Commit");
+        if (r is null || string.IsNullOrWhiteSpace(r.Value.Text)) return;
+        try
+        {
+            var res = await GitService.CommitAsync(p.GitRoot!, r.Value.Text.Trim(), all: r.Value.Choice == 0);
+            p.Notice = res.Ok ? "Committed ✓" : "⚠ " + res.Message.Split('\n')[0];
+        }
+        catch (Exception ex) { p.Notice = "⚠ " + ex.Message; }
+        await p.RefreshAsync();
+    }
+
+    private async Task GitSwitchBranchAsync()
+    {
+        var p = Active;
+        if (!RequireGit(p)) return;
+        List<string> branches;
+        try { branches = await GitService.BranchesAsync(p.GitRoot!); }
+        catch (Exception ex) { p.Notice = "⚠ " + ex.Message; return; }
+        var root = p.GitRoot!;
+        var entries = branches.Select((b, i) =>
+        {
+            var name = b;
+            return new MenuEntry(name, i == 0 ? "\uE73E" : "\uE8AB", i == 0 ? null : () => _ = SwitchAsync(name), i == 0 ? "current" : "");
+        }).ToList();
+        Dialogs.ShowMenu(entries);
+
+        async Task SwitchAsync(string name)
+        {
+            try
+            {
+                var r = await GitService.SwitchAsync(root, name);
+                p.Notice = r.Ok ? $"Switched to {name} ✓" : "⚠ " + r.Message.Split('\n')[0];
+            }
+            catch (Exception ex) { p.Notice = "⚠ " + ex.Message; }
+            RefreshBoth();
+        }
+    }
+
+    // ===================================================================== Workspaces
+    private void ShowWorkspaces()
+    {
+        var entries = new List<MenuEntry>();
+        foreach (var w in Settings.Workspaces)
+        {
+            var ws = w;
+            entries.Add(new MenuEntry(ws.Name, "\uE737", () => _ = LoadWorkspaceAsync(ws), $"{ws.Left.Count} + {ws.Right.Count} tabs"));
+        }
+        if (entries.Count > 0) entries.Add(MenuEntry.Separator);
+        entries.Add(new MenuEntry("Save current tabs as a workspace...", "\uE74E", SaveWorkspace));
+        if (Settings.Workspaces.Count > 0) entries.Add(new MenuEntry("Delete a workspace...", "\uE74D", DeleteWorkspace));
+        Dialogs.ShowMenu(entries);
+    }
+
+    private void SaveWorkspace()
+    {
+        static string LocalPath(PanelViewModel p) => p.IsLocal && !p.IsVirtualList ? p.CurrentPath : "";
+        var name = Dialogs.Prompt("Save workspace", "Name (an existing workspace with the same name is replaced):",
+            Path.GetFileName(Path.TrimEndingDirectorySeparator(Active.CurrentPath)), "Save");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var ws = new Workspace
+        {
+            Name = name.Trim(),
+            Left = LeftSide.Tabs.Select(LocalPath).Where(s => s.Length > 0).ToList(),
+            Right = RightSide.Tabs.Select(LocalPath).Where(s => s.Length > 0).ToList(),
+            LeftTab = Math.Max(0, LeftSide.Tabs.IndexOf(LeftSide.Current)),
+            RightTab = Math.Max(0, RightSide.Tabs.IndexOf(RightSide.Current)),
+            LeftActive = IsLeftActive
+        };
+        Settings.Workspaces.RemoveAll(w => w.Name.Equals(ws.Name, StringComparison.OrdinalIgnoreCase));
+        Settings.Workspaces.Add(ws);
+        Settings.Workspaces.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
+        Settings.Save();
+        Active.Notice = $"Workspace \"{ws.Name}\" saved";
+    }
+
+    private void DeleteWorkspace()
+    {
+        var names = Settings.Workspaces.Select(w => w.Name).ToArray();
+        var r = Dialogs.PromptEx("Delete workspace", "Workspace to delete:", null, names, 0, null, false, "Delete");
+        if (r is null || r.Value.Choice < 0 || r.Value.Choice >= names.Length) return;
+        Settings.Workspaces.RemoveAll(w => w.Name == names[r.Value.Choice]);
+        Settings.Save();
+    }
+
+    private async Task LoadWorkspaceAsync(Workspace ws)
+    {
+        foreach (var side in new[] { LeftSide, RightSide })
+        {
+            side.Current = side.Tabs[0];
+            while (side.Tabs.Count > 1)
+            {
+                var t = side.Tabs[^1];
+                side.Tabs.RemoveAt(side.Tabs.Count - 1);
+                t.Dispose();
+            }
+        }
+        await RestoreTabs(LeftSide, ws.Left, ws.LeftTab, Settings.LeftPath);
+        await RestoreTabs(RightSide, ws.Right, ws.RightTab, Settings.RightPath);
+        SetActive(ws.LeftActive ? Left : Right);
+        Active.Notice = $"Workspace \"{ws.Name}\"";
+        FocusRequested?.Invoke();
+    }
+
+    // ===================================================================== Clipboard (File Explorer compatible)
+    private void ClipboardSetFiles(bool cut)
+    {
+        var p = Active;
+        if (!RequireLocal(p)) return;
+        var targets = p.GetTargets();
+        if (targets.Count == 0) return;
+        var files = new System.Collections.Specialized.StringCollection();
+        files.AddRange(targets.Select(t => t.FullPath).ToArray());
+        var data = new DataObject();
+        data.SetFileDropList(files);
+        // DROPEFFECT_MOVE = 2, DROPEFFECT_COPY | DROPEFFECT_LINK = 5 (what File Explorer uses)
+        data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(cut ? 2 : 5)));
+        try
+        {
+            Clipboard.SetDataObject(data, copy: true);
+            p.Notice = $"{Describe(targets)} {(cut ? "cut" : "copied")} - paste with Ctrl+V here or in File Explorer";
+        }
+        catch (Exception ex) { p.Notice = "⚠ Clipboard: " + ex.Message; }
+    }
+
+    private static bool IsCutOnClipboard()
+    {
+        try
+        {
+            if (Clipboard.GetData("Preferred DropEffect") is MemoryStream ms && ms.Length >= 4)
+            {
+                var b = new byte[4];
+                ms.Position = 0;
+                ms.ReadExactly(b);
+                int effect = BitConverter.ToInt32(b, 0);
+                return (effect & 2) != 0 && (effect & 1) == 0;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private async Task PasteAsync()
+    {
+        var p = Active;
+        if (p.IsVirtualList) { p.Notice = "⚠ Open a folder to paste into"; return; }
+        string dest = p.CurrentPath;
+        try
+        {
+            if (Clipboard.ContainsFileDropList())
+            {
+                var paths = Clipboard.GetFileDropList().Cast<string>().Where(PathExists).ToList();
+                if (paths.Count == 0) return;
+                bool move = IsCutOnClipboard();
+                if (p.IsLocal && !move && paths.All(x => string.Equals(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(x)), Path.TrimEndingDirectorySeparator(dest), StringComparison.OrdinalIgnoreCase)))
+                {
+                    DuplicateHere(p, paths);
+                    return;
+                }
+                await DropAsync(paths, dest, move);
+                if (move) Clipboard.Clear();
+                return;
+            }
+            if (!p.IsLocal) { p.Notice = "⚠ Images and text can be pasted into local folders only"; return; }
+            string stamp = DateTime.Now.ToString("yyyy-MM-dd HHmmss");
+            if (Clipboard.ContainsImage() && Clipboard.GetImage() is { } img)
+            {
+                string file = UniquePath(Path.Combine(dest, $"Pasted image {stamp}.png"));
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(img));
+                await using (var fs = File.Create(file)) enc.Save(fs);
+                await p.NavigateAsync(dest, Path.GetFileName(file), false);
+                return;
+            }
+            if (Clipboard.ContainsText())
+            {
+                string file = UniquePath(Path.Combine(dest, $"Pasted text {stamp}.txt"));
+                await File.WriteAllTextAsync(file, Clipboard.GetText());
+                await p.NavigateAsync(dest, Path.GetFileName(file), false);
+                return;
+            }
+            p.Notice = "The clipboard holds nothing that can be pasted as a file";
+        }
+        catch (Exception ex) { Dialogs.Info("Paste failed", ex.Message); }
+    }
+
+    /// <summary>Copies into the same folder as "name (2).ext", like File Explorer</summary>
+    private void DuplicateHere(PanelViewModel p, List<string> paths)
+    {
+        string? last = null;
+        foreach (var src in paths)
+        {
+            try
+            {
+                if (Directory.Exists(src)) { p.Notice = "⚠ Folders can't be duplicated into the same folder - use F5 with a new name"; continue; }
+                last = UniquePath(src);
+                File.Copy(src, last);
+            }
+            catch (Exception ex) { Dialogs.Info("Copy failed", LockInfo.Describe(ex, src)); }
+        }
+        if (last is not null) _ = p.NavigateAsync(p.CurrentPath, Path.GetFileName(last), false);
+    }
+
+    /// <summary>"name.ext" -> "name (2).ext" until the name is free</summary>
+    public static string UniquePath(string path)
+    {
+        if (!PathExists(path)) return path;
+        string dir = Path.GetDirectoryName(path)!, name = Path.GetFileNameWithoutExtension(path), ext = Path.GetExtension(path);
+        for (int i = 2; ; i++)
+        {
+            string candidate = Path.Combine(dir, $"{name} ({i}){ext}");
+            if (!PathExists(candidate)) return candidate;
+        }
+    }
+
+    // ===================================================================== Undo
+    /// <summary>Lets tool windows register an undo step</summary>
+    public void AddUndo(string description, Func<Task<string?>> run) => PushUndo(description, run);
+
+    private void PushUndo(string description, Func<Task<string?>> run)
+    {
+        _undo.AddFirst(new UndoAction(description, run));
+        while (_undo.Count > 50) _undo.RemoveLast();
+    }
+
+    private async Task UndoAsync()
+    {
+        if (_undo.First is not { } node) { Active.Notice = "Nothing to undo"; return; }
+        _undo.RemoveFirst();
+        string? err;
+        try { err = await node.Value.Run(); }
+        catch (Exception ex) { err = ex.Message; }
+        RefreshBoth();
+        if (err is null) Active.Notice = "Undone: " + node.Value.Description;
+        else Dialogs.Info("Undo failed", err);
+    }
+
+    private static bool PathExists(string p) => File.Exists(p) || Directory.Exists(p);
+
+    private static Dictionary<string, bool> SnapshotTargets(IEnumerable<string> sources, string dest) =>
+        sources.Select(Path.TrimEndingDirectorySeparator).Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(s => s, s => PathExists(Path.Combine(dest, Path.GetFileName(s))), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Remembers how to revert a local copy (Recycle Bin) or move (move back)</summary>
+    private void RecordTransferUndo(Dictionary<string, bool> existedBefore, string dest, bool move, string? removeIfEmpty = null)
+    {
+        var pairs = existedBefore.Where(kv => !kv.Value)
+            .Select(kv => (Src: kv.Key, Dst: Path.Combine(dest, Path.GetFileName(kv.Key))))
+            .Where(x => PathExists(x.Dst) && (!move || !PathExists(x.Src)))
+            .ToList();
+        if (pairs.Count == 0) return;
+        if (move) foreach (var (s, d) in pairs) { LabelStore.Move(s, d); Shelf.Move(s, d); }
+        string what = pairs.Count == 1 ? $"\"{Path.GetFileName(pairs[0].Dst)}\"" : Format.Items(pairs.Count);
+
+        if (move)
+            PushUndo($"move of {what}", async () =>
+            {
+                foreach (var g in pairs.GroupBy(x => Path.GetDirectoryName(x.Src)!, StringComparer.OrdinalIgnoreCase))
+                {
+                    var paths = g.Select(x => x.Dst).Where(PathExists).ToList();
+                    if (paths.Count == 0) continue;
+                    Directory.CreateDirectory(g.Key);
+                    var job = new FileJob(JobKind.Move, $"Undo: moving {Format.Items(paths.Count)} back -> {g.Key}");
+                    await RunJobAsync(job, _ops.CopyOrMoveAsync(job, paths, g.Key, true, ResolveConflictAsync));
+                    foreach (var x in g) if (PathExists(x.Src)) LabelStore.Move(x.Dst, x.Src);
+                }
+                if (removeIfEmpty is not null && Directory.Exists(removeIfEmpty) && !Directory.EnumerateFileSystemEntries(removeIfEmpty).Any())
+                    Directory.Delete(removeIfEmpty);
+                return null;
+            });
+        else
+            PushUndo($"copy of {what}", async () =>
+            {
+                var paths = pairs.Select(x => x.Dst).Where(PathExists).ToList();
+                if (paths.Count == 0) return null;
+                var job = new FileJob(JobKind.Delete, $"Undo: copies of {what} to Recycle Bin");
+                await RunJobAsync(job, _ops.DeleteAsync(job, paths, permanent: false));
+                return null;
+            });
+    }
+
     // ===================================================================== Favorites and history
     private void ShowHotlist()
     {
@@ -991,6 +2144,8 @@ public sealed class MainViewModel : ObservableObject
     }
 
     // ===================================================================== Archives, splitting, links
+    private sealed record PackFormat(string Label, string Ext, ArchiveFormat Fmt, string? SevenZ, bool Pw);
+
     private async Task PackAsync()
     {
         var p = Active;
@@ -1000,22 +2155,51 @@ public sealed class MainViewModel : ObservableObject
         string destDir = Inactive.IsLocal ? Inactive.CurrentPath : p.CurrentPath;
         string baseName = targets.Count == 1 ? Path.GetFileNameWithoutExtension(targets[0].Name) : new DirectoryInfo(p.CurrentPath).Name;
         if (string.IsNullOrEmpty(baseName)) baseName = "archive";
-        var r = Dialogs.PromptEx("Pack", $"Pack {Describe(targets)} to:", Path.Combine(destDir, baseName + ".zip"),
-            new[] { "ZIP", "TAR", "TAR.GZ" }, 0, "Maximum compression (slower)", false, "Pack");
+        string needs7z = SevenZip.Available ? "" : " - needs 7-Zip";
+        var formats = new PackFormat[]
+        {
+            new("ZIP", ".zip", ArchiveFormat.Zip, null, false),
+            new("7Z - best compression" + needs7z, ".7z", ArchiveFormat.Zip, "7z", false),
+            new("7Z with password (names hidden too)" + needs7z, ".7z", ArchiveFormat.Zip, "7z", true),
+            new("ZIP with password (AES-256)" + needs7z, ".zip", ArchiveFormat.Zip, "zip", true),
+            new("TAR", ".tar", ArchiveFormat.Tar, null, false),
+            new("TAR.GZ", ".tar.gz", ArchiveFormat.TarGz, null, false),
+            new("TAR.BZ2", ".tar.bz2", ArchiveFormat.TarBz2, null, false)
+        };
+        int last = Math.Clamp(Settings.LastPackFormat, 0, formats.Length - 1);
+        var r = Dialogs.PromptEx("Pack", $"Pack {Describe(targets)} to:", Path.Combine(destDir, baseName + formats[last].Ext),
+            formats.Select(f => f.Label).ToArray(), last, "Maximum compression (slower)", false, "Pack");
         if (r is null || string.IsNullOrWhiteSpace(r.Value.Text)) return;
+        var f = formats[Math.Clamp(r.Value.Choice, 0, formats.Length - 1)];
+        Settings.LastPackFormat = r.Value.Choice;
+        if (f.SevenZ is not null && !SevenZip.Available)
+        {
+            Dialogs.Info("7-Zip is not installed", "This format needs the free 7-Zip (7-zip.org). After installing it, Nova Commander finds it automatically - or set its path in Settings.");
+            return;
+        }
+        string? password = null;
+        if (f.Pw)
+        {
+            password = Dialogs.Prompt("Password", "Password for the archive (keep it safe - it can't be recovered):", "", "Pack");
+            if (string.IsNullOrEmpty(password)) return;
+        }
 
-        var fmt = (ArchiveFormat)r.Value.Choice;
-        string ext = fmt switch { ArchiveFormat.Zip => ".zip", ArchiveFormat.Tar => ".tar", _ => ".tar.gz" };
         string target = r.Value.Text.Trim().Trim('"');
-        foreach (var e in new[] { ".tar.gz", ".zip", ".tar", ".tgz" })
+        foreach (var e in new[] { ".tar.gz", ".tar.bz2", ".zip", ".7z", ".tar", ".tgz" })
             if (target.EndsWith(e, StringComparison.OrdinalIgnoreCase)) { target = target[..^e.Length]; break; }
-        target = Path.GetFullPath(Path.Combine(p.CurrentPath, target + ext));
+        target = Path.GetFullPath(Path.Combine(p.CurrentPath, target + f.Ext));
         if (File.Exists(target) && Dialogs.Ask("Archive already exists", $"{target}\nOverwrite?", 1, 1, "Overwrite", "Cancel") != 0) return;
         if (File.Exists(target)) File.Delete(target);
 
-        var level = r.Value.Check ? CompressionLevel.SmallestSize : CompressionLevel.Optimal;
+        var sources = targets.Select(t => t.FullPath).ToList();
         var job = new FileJob(JobKind.Copy, $"Packing {Describe(targets)} -> {Path.GetFileName(target)}");
-        await RunJobAsync(job, _ops.PackAsync(job, targets.Select(t => t.FullPath).ToList(), target, fmt, level));
+        if (f.SevenZ is { } type)
+            await RunJobAsync(job, _ops.RunExternalAsync(job, ct => SevenZip.PackAsync(job, sources, target, type, r.Value.Check, password, ct)));
+        else
+        {
+            var level = r.Value.Check ? CompressionLevel.SmallestSize : CompressionLevel.Optimal;
+            await RunJobAsync(job, _ops.PackAsync(job, sources, target, f.Fmt, level));
+        }
         p.MarkAll(false);
         RefreshBoth();
     }
@@ -1025,28 +2209,27 @@ public sealed class MainViewModel : ObservableObject
         var p = Active;
         if (!RequireLocal(p)) return;
         var archives = p.GetTargets().Where(t => !t.IsDirectory && ArchiveVfs.IsSupported(t.FullPath)).ToList();
-        if (archives.Count == 0) { p.Notice = "Select an archive (ZIP / TAR / TAR.GZ)."; return; }
+        if (archives.Count == 0) { p.Notice = $"Select an archive ({ArchiveVfs.SupportedText})"; return; }
         var r = Dialogs.PromptEx("Extract", $"Extract {Describe(archives)} to:", Inactive.IsLocal ? Inactive.CurrentPath : p.CurrentPath,
             null, 0, "Extract each archive into its own folder", archives.Count > 1, "Extract");
         if (r is null || string.IsNullOrWhiteSpace(r.Value.Text)) return;
         var dest = Path.GetFullPath(Path.Combine(p.CurrentPath, r.Value.Text.Trim().Trim('"')));
         Directory.CreateDirectory(dest);
+        // ask for passwords up front, so the extraction runs without interruptions
+        var passwords = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in archives.Where(a => ArchiveVfs.IsSharpArchive(a.FullPath)))
+        {
+            if (!await Task.Run(() => ArchiveVfs.NeedsPassword(a.FullPath))) continue;
+            var pw = Dialogs.Prompt("Password required", $"\"{a.Name}\" is encrypted. Password:", "", "Extract");
+            if (pw is null) return;
+            passwords[a.FullPath] = pw;
+        }
         var job = new FileJob(JobKind.Copy, $"Extracting {Describe(archives)}");
-        await RunJobAsync(job, _ops.ExtractAsync(job, archives.Select(a => a.FullPath).ToList(), dest, r.Value.Check, ResolveConflictAsync));
+        await RunJobAsync(job, _ops.ExtractAsync(job, archives.Select(a => a.FullPath).ToList(), dest, r.Value.Check, ResolveConflictAsync, passwords));
         RefreshBoth();
     }
 
-    public static long? ParseSize(string s)
-    {
-        s = s.Trim().Replace(" ", "").ToUpperInvariant().Replace(',', '.');
-        double mult = 1;
-        if (s.EndsWith("B")) s = s[..^1];
-        if (s.EndsWith("K")) { mult = 1024; s = s[..^1]; }
-        else if (s.EndsWith("M")) { mult = 1024 * 1024; s = s[..^1]; }
-        else if (s.EndsWith("G")) { mult = 1024d * 1024 * 1024; s = s[..^1]; }
-        return double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v > 0
-            ? (long)(v * mult) : null;
-    }
+    public static long? ParseSize(string s) => Format.ParseSize(s);
 
     private async Task SplitAsync()
     {
@@ -1339,6 +2522,7 @@ public sealed class MainViewModel : ObservableObject
     private async Task SvnUpdateAsync()
     {
         var p = Active;
+        if (p.IsGit) { await GitSimpleAsync("Pulled", GitService.PullAsync); return; }
         if (!RequireSvn(p)) return;
         var targets = SvnTargets(p);
         var r = await SvnJobAsync($"SVN update - {Path.GetFileName(Path.TrimEndingDirectorySeparator(targets[0]))}", p.WcRoot!,
@@ -1356,6 +2540,7 @@ public sealed class MainViewModel : ObservableObject
     private void SvnCommit()
     {
         var p = Active;
+        if (p.IsGit) { _ = GitCommitAsync(); return; }
         if (!RequireSvn(p)) return;
         Dialogs.ShowSvnCommit(SvnTargets(p), p.WcRoot!);
     }
@@ -1382,6 +2567,7 @@ public sealed class MainViewModel : ObservableObject
     private async Task SvnDiffAsync()
     {
         var p = Active;
+        if (p.IsGit) { await GitDiffAsync(); return; }
         if (!RequireSvn(p)) return;
         if (p.SelectedItem is not { IsDirectory: false, IsParent: false } f) { p.Notice = "Put the cursor on a file."; return; }
         if (f.Svn is SvnState.Unversioned or SvnState.Added) { p.Notice = "This file is not in the repository yet."; return; }

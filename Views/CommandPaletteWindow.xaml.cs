@@ -9,6 +9,7 @@ namespace NovaCommander.Views;
 public partial class CommandPaletteWindow : Window
 {
     private readonly IReadOnlyList<CommandInfo> _all;
+    private readonly Func<string, IReadOnlyList<CommandInfo>>? _query;
     private bool _closing;
     public CommandInfo? Selected { get; private set; }
 
@@ -23,6 +24,15 @@ public partial class CommandPaletteWindow : Window
         Deactivated += (_, _) => { if (!_closing) Close(); };
     }
 
+    /// <summary>Picker mode: items come from a query function (e.g. folders)</summary>
+    public CommandPaletteWindow(Func<string, IReadOnlyList<CommandInfo>> query, string placeholder) : this(query(""))
+    {
+        _query = query;
+        QueryBox.ToolTip = placeholder;
+        Hint.Text = placeholder;
+        Hint.Visibility = Visibility.Visible;
+    }
+
     private static bool Matches(CommandInfo c, string[] words)
     {
         var hay = (c.Group + " " + c.Name + " " + c.Gesture).ToLowerInvariant();
@@ -31,6 +41,13 @@ public partial class CommandPaletteWindow : Window
 
     private void OnQuery(object sender, TextChangedEventArgs e)
     {
+        Hint.Visibility = QueryBox.Text.Length == 0 && Hint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_query is not null)
+        {
+            List.ItemsSource = _query(QueryBox.Text);
+            List.SelectedIndex = 0;
+            return;
+        }
         var words = QueryBox.Text.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         List.ItemsSource = words.Length == 0 ? _all : _all.Where(c => Matches(c, words)).ToList();
         List.SelectedIndex = 0;

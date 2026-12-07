@@ -36,4 +36,17 @@ public static class Format
 
     /// <summary>Date and time with seconds in the regional format</summary>
     public static string DateLong(DateTime d) => d.ToString("G", CultureInfo.CurrentCulture);
+
+    /// <summary>Parses sizes like 500, 10K, 1.5M, 2G</summary>
+    public static long? ParseSize(string s)
+    {
+        s = s.Trim().Replace(" ", "").ToUpperInvariant().Replace(',', '.');
+        double mult = 1;
+        if (s.EndsWith("B")) s = s[..^1];
+        if (s.EndsWith("K")) { mult = 1024; s = s[..^1]; }
+        else if (s.EndsWith("M")) { mult = 1024 * 1024; s = s[..^1]; }
+        else if (s.EndsWith("G")) { mult = 1024d * 1024 * 1024; s = s[..^1]; }
+        return double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v > 0
+            ? (long)(v * mult) : null;
+    }
 }

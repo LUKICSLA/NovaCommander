@@ -43,18 +43,23 @@ public partial class FilePanel : UserControl
             _vm.PropertyChanged += OnVmPropertyChanged;
             UpdateHeaders();
             UpdateSvnColumn();
+            UpdateViewMode();
         }
     }
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(PanelViewModel.IsSvn)) Dispatcher.BeginInvoke(UpdateSvnColumn);
+        if (e.PropertyName == nameof(PanelViewModel.HasVcs)) Dispatcher.BeginInvoke(UpdateSvnColumn);
+        else if (e.PropertyName == nameof(PanelViewModel.ThumbnailView)) Dispatcher.BeginInvoke(UpdateViewMode);
+        else if (e.PropertyName == nameof(PanelViewModel.IsSearchMode)) Dispatcher.BeginInvoke(UpdateFolderColumn);
+        else if (e.PropertyName == nameof(PanelViewModel.Items) && IsThumbMode) Dispatcher.BeginInvoke(RebuildRows);
+        else if (e.PropertyName == nameof(PanelViewModel.SelectedItem) && IsThumbMode) Dispatcher.BeginInvoke(ScrollThumbIntoView);
     }
 
     /// <summary>SVN column only in a working copy; Name fills the rest</summary>
     private void UpdateSvnColumn()
     {
-        SvnColumn.Width = _vm?.IsSvn == true ? 40 : 0;
+        SvnColumn.Width = _vm?.HasVcs == true ? 40 : 0;
         OnListSizeChanged(this, null!);
     }
 
@@ -69,9 +74,16 @@ public partial class FilePanel : UserControl
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
             if (item is null || _vm is null) return;
+            if (IsThumbMode)
+            {
+                ScrollThumbIntoView();
+                if (_vm.IsActive && Window.GetWindow(this) is { IsActive: true } && !PathBox.IsKeyboardFocusWithin && !FilterBox.IsKeyboardFocusWithin && !SearchBox.IsKeyboardFocusWithin)
+                    Thumbs.Focus();
+                return;
+            }
             List.ScrollIntoView(item);
             var w = Window.GetWindow(this);
-            if (_vm.IsActive && w is { IsActive: true } && !PathBox.IsKeyboardFocusWithin && !FilterBox.IsKeyboardFocusWithin)
+            if (_vm.IsActive && w is { IsActive: true } && !PathBox.IsKeyboardFocusWithin && !FilterBox.IsKeyboardFocusWithin && !SearchBox.IsKeyboardFocusWithin)
                 FocusContainer(item);
         });
     }
@@ -86,6 +98,13 @@ public partial class FilePanel : UserControl
 
     public void FocusList()
     {
+        if (IsThumbMode)
+        {
+            if (_vm is { SelectedItem: null } && _vm.Items.Count > 0) _vm.SelectedItem = _vm.Items[0];
+            ScrollThumbIntoView();
+            Thumbs.Focus();
+            return;
+        }
         var item = List.SelectedItem ?? (List.Items.Count > 0 ? List.Items[0] : null);
         if (item is null) { List.Focus(); return; }
         if (List.SelectedItem is null) List.SelectedItem = item;
@@ -107,6 +126,7 @@ public partial class FilePanel : UserControl
 
     public void MoveCursor(int delta)
     {
+        if (IsThumbMode) { MoveThumb(delta); return; }
         if (List.Items.Count == 0) return;
         int idx = Math.Clamp(List.SelectedIndex + delta, 0, List.Items.Count - 1);
         List.SelectedIndex = idx;
@@ -115,10 +135,101 @@ public partial class FilePanel : UserControl
         FocusContainer(item);
     }
 
+    // ===================================================================== Thumbnails view
+    private const double TileWidth = 138;
+    private int _columns = 1;
+    private bool IsThumbMode => _vm?.ThumbnailView == true;
+
+    private void UpdateViewMode()
+    {
+        bool thumbs = IsThumbMode;
+        Thumbs.Visibility = thumbs ? Visibility.Visible : Visibility.Collapsed;
+        List.Visibility = thumbs ? Visibility.Collapsed : Visibility.Visible;
+        if (thumbs) RebuildRows(); else Thumbs.ItemsSource = null;
+        if (IsKeyboardFocusWithin) FocusList();
+    }
+
+    private void RebuildRows()
+    {
+        if (_vm is null || !IsThumbMode) return;
+        _columns = Math.Max(1, (int)((Thumbs.ActualWidth - 24) / TileWidth));
+        var items = _vm.Items;
+        var rows = new List<List<FileItem>>((items.Count + _columns - 1) / _columns);
+        for (int i = 0; i < items.Count; i += _columns) rows.Add(items.Skip(i).Take(_columns).ToList());
+        Thumbs.ItemsSource = rows;
+        ScrollThumbIntoView();
+    }
+
+    private void OnThumbsSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!IsThumbMode) return;
+        int cols = Math.Max(1, (int)((Thumbs.ActualWidth - 24) / TileWidth));
+        if (cols != _columns) RebuildRows();
+    }
+
+    private void ScrollThumbIntoView()
+    {
+        if (_vm?.SelectedItem is not { } sel || Thumbs.ItemsSource is not List<List<FileItem>> rows) return;
+        int idx = IndexOf(sel);
+        if (idx >= 0 && idx / _columns < rows.Count) Thumbs.ScrollIntoView(rows[idx / _columns]);
+    }
+
+    private int IndexOf(FileItem item)
+    {
+        var items = _vm!.Items;
+        for (int i = 0; i < items.Count; i++) if (ReferenceEquals(items[i], item)) return i;
+        return -1;
+    }
+
+    private void MoveThumb(int delta)
+    {
+        if (_vm is null || _vm.Items.Count == 0) return;
+        int idx = _vm.SelectedItem is null ? 0 : IndexOf(_vm.SelectedItem);
+        _vm.SelectedItem = _vm.Items[Math.Clamp(idx + delta, 0, _vm.Items.Count - 1)];
+    }
+
+    private void OnThumbKey(object sender, KeyEventArgs e)
+    {
+        if (_vm is null || Keyboard.Modifiers != ModifierKeys.None) return;
+        int page = Math.Max(1, (int)(Thumbs.ActualHeight / 156)) * _columns;
+        int? delta = e.Key switch
+        {
+            Key.Left => -1,
+            Key.Right => 1,
+            Key.Up => -_columns,
+            Key.Down => _columns,
+            Key.PageUp => -page,
+            Key.PageDown => page,
+            Key.Home => -_vm.Items.Count,
+            Key.End => _vm.Items.Count,
+            _ => null
+        };
+        if (delta is null) return;
+        MoveThumb(delta.Value);
+        e.Handled = true;
+    }
+
+    private void OnTileLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: FileItem item } && _vm is { IsLocal: true }) ThumbnailLoader.Request(item);
+    }
+
+    private void OnTileMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_vm is null || sender is not FrameworkElement { DataContext: FileItem item }) return;
+        Activate();
+        if (e.ClickCount == 2) { _vm.Open(item); e.Handled = true; return; }
+        if (Keyboard.Modifiers == ModifierKeys.Control && !item.IsParent) item.IsMarked = !item.IsMarked;
+        _vm.SelectedItem = item;
+        Thumbs.Focus();
+        e.Handled = true;
+    }
+
     // ===================================================================== Path / filter
     private async void OnPathKeyDown(object sender, KeyEventArgs e)
     {
         if (_vm is null) return;
+        if (e.Key != Key.Tab) _pathCompletions = null;
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
@@ -131,6 +242,62 @@ public partial class FilePanel : UserControl
             _vm.PathInput = _vm.CurrentPath;
             FocusList();
         }
+    }
+
+    // ===================================================================== Search mode
+    private void UpdateFolderColumn()
+    {
+        FolderColumn.Width = _vm?.IsSearchMode == true ? 280 : 0;
+        OnListSizeChanged(this, null!);
+    }
+
+    public void FocusSearch()
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { SearchBox.Focus(); SearchBox.SelectAll(); });
+    }
+
+    private void OnSearchKey(object sender, KeyEventArgs e)
+    {
+        if (_vm is null) return;
+        switch (e.Key)
+        {
+            case Key.Escape:
+                e.Handled = true;
+                _vm.EndSearch();
+                FocusList();
+                break;
+            case Key.Down or Key.Enter or Key.PageDown:
+                e.Handled = true;
+                if (_vm.Items.Count > 1 && (_vm.SelectedItem is null || _vm.SelectedItem.IsParent)) _vm.SelectedItem = _vm.Items[1];
+                FocusList();
+                break;
+        }
+    }
+
+    private void OnEndSearch(object sender, RoutedEventArgs e)
+    {
+        _vm?.EndSearch();
+        FocusList();
+    }
+
+    // ===================================================================== Tab completion in the path box
+    private List<string>? _pathCompletions;
+    private int _pathIndex;
+
+    public void CompletePath(bool back)
+    {
+        if (_vm is null) return;
+        if (_pathCompletions is null)
+        {
+            _pathCompletions = PathCompletion.Complete(PathBox.Text, _vm.IsVirtualList ? "" : _vm.CurrentPath, foldersOnly: true);
+            _pathIndex = back ? _pathCompletions.Count : -1;
+        }
+        if (_pathCompletions.Count == 0) return;
+        _pathIndex = (_pathIndex + (back ? -1 : 1) + _pathCompletions.Count) % _pathCompletions.Count;
+        var list = _pathCompletions;
+        _vm.PathInput = list[_pathIndex];
+        _pathCompletions = list; // setting the text must not reset the cycle
+        PathBox.CaretIndex = PathBox.Text.Length;
     }
 
     private void OnPathFocus(object sender, KeyboardFocusChangedEventArgs e)

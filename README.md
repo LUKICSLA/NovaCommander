@@ -15,7 +15,10 @@
 
 - **Two panels, side by side.** Copy, move and compare files between folders without juggling windows.
 - **Fast on any hardware.** Folder listings, copying, searching and hashing run on background threads and use all CPU cores, so the window never freezes – even in folders with 100,000 files.
-- **Everything in one place.** Archives, FTP/SFTP servers, checksums, folder sync, file comparison, multi-rename and Subversion are built in.
+- **Instant search.** A built-in file index finds any file on your drives while you type (`Ctrl+E`, right in the panel) and shows folder sizes immediately.
+- **Safe, controllable copying.** Pause and resume any operation, queue big transfers one after another, and verify copies by re-reading them from disk.
+- **Everything in one place.** Archives, FTP/SFTP servers, checksums, folder sync, file comparison, multi-rename, Git and Subversion are built in.
+- **Smart helpers.** Collect files from many folders on a shelf, tidy up a messy Downloads folder with one command, open saved searches like folders and find duplicates in seconds.
 - **Keyboard first, mouse friendly.** Every action has a shortcut, and the command palette (`Ctrl+Shift+P`) finds any feature by name.
 - **Looks good.** A clean, modern interface with gradient accents and a dark or light theme (`Alt+T`).
 - **Updates itself.** New versions are delivered automatically, including small delta updates.
@@ -32,7 +35,7 @@ When a new version is available, an **Update** button appears in the title bar. 
 
 ## Getting started
 
-| To… | Press |
+| To... | Press |
 |---|---|
 | Switch between the left and right panel | `Tab` |
 | Open a folder, file or archive | `Enter` |
@@ -49,6 +52,11 @@ Tip: the command line below the panels runs commands in the current folder, and 
 
 ### Panels and navigation
 - **Tabs** in both panels (`Ctrl+T` new, `Ctrl+W` close, `Ctrl+Tab` next, middle-click to close). Your tabs are restored on the next start.
+- **Go to folder** (`Ctrl+G`): type a few letters and jump to any folder you have opened before. The list is ranked by how often and how recently you used each folder, so the right one is usually at the top. With the file index on, folders you have never opened are offered too.
+- **Color labels:** mark files and folders with `Ctrl+1` ... `Ctrl+7` (red, orange, yellow, green, blue, purple, gray; `Ctrl+0` removes). A colored dot appears next to the name, labels follow files you rename or move in Nova Commander, and `Ctrl+Shift+0` lists all labeled files – or only one color – across all folders.
+- **Tab completion:** press `Tab` in the path box or the command line to complete folder and file names (press again to cycle, `Shift+Tab` goes back).
+- **Workspaces** (`Alt+W`): save the tabs of both panels under a name (e.g. *Project*, *Photos*) and switch between whole layouts in one step.
+- **Folder sizes at a glance:** with the file index on, the Size column shows the size of every folder as soon as you open its parent, so sorting by size works right away.
 - **Favorite folders** (`Ctrl+D`), including saved servers, **folder history** (`Alt+Down`), and back / forward (`Alt+Left` / `Alt+Right`).
 - **Branch view** (`Ctrl+B`) lists every file from all subfolders in a single list.
 - **Quick filter** (`Ctrl+F`, supports `*` and `?`) and jump-to-file by typing its first letters.
@@ -58,12 +66,18 @@ Tip: the command line below the panels runs commands in the current folder, and 
 
 ### Working with files
 - **Copy and move** with parallel processing of small files. Very large files skip the system cache, and moves on the same drive are instant.
+- **Pause and resume** any running operation with the pause button on its card, or all of them at once with `Ctrl+Alt+P` – handy when you need the disk or network for something else.
+- **Operation queue:** choose *Add to queue* in the copy / move dialog and the transfer starts only after the previously queued ones finish. Queued transfers don't compete for the same disk, which is usually faster on HDDs and network drives.
+- **Verify copied files:** an option in the copy / move dialog re-reads every copy straight from the disk (bypassing the cache) and compares it with the source using xxHash64. A copy that doesn't match is removed and reported, and the source of a move is kept.
+- **Move into a new folder** (`Shift+F7`) creates a folder and moves the selected items into it in one step.
+- **Clipboard that works with File Explorer:** `Ctrl+C` / `Ctrl+X` put the selected files on the clipboard and `Ctrl+V` pastes files copied anywhere in Windows – with progress, pause and undo. Pasting into the same folder creates `name (2).ext`. An image on the clipboard (e.g. a screenshot) is saved as a PNG file and text as a TXT file.
+- **Undo** (`Ctrl+Z`) the last operations: rename, new folder, move (items are moved back) and copy (the copies go to the Recycle Bin). Up to 50 steps are remembered.
 - When a file already exists, choose to overwrite, overwrite older, skip – once or for all.
 - **Recycle Bin or permanent delete**, plus **secure delete** (`Alt+Del`) that overwrites the content (1 or 3 passes) and the file name.
-- **Multi-rename** (`Ctrl+M`) with name masks (`[N] [N2-5] [N3,4] [N-3] [E] [C] [C:3] [P] [YMD] [hms]`), search & replace (also with regular expressions), letter case and a counter. The live preview checks for name clashes, the rename can be **undone**, and even swaps like a↔b work.
+- **Multi-rename** (`Ctrl+M`) with name masks (`[N] [N2-5] [N3,4] [N-3] [E] [C] [C:3] [P] [YMD] [hms]`), search & replace (also with regular expressions), letter case and a counter. The live preview checks for name clashes, the rename can be **undone**, and even swaps like a <-> b work.
 - **Attributes and dates** (`Alt+A`), optionally for all subfolders.
 - **Symbolic and hard links** (`Ctrl+Shift+F5`).
-- **Split and combine files** into `.001`, `.002`, … parts with a `.crc` file; the CRC32 is verified when combining.
+- **Split and combine files** into `.001`, `.002`, ... parts with a `.crc` file; the CRC32 is verified when combining.
 - **Drag & drop** between the panels and to or from File Explorer. Drop onto a folder to copy into it.
 
 ### Checksums (`Ctrl+Shift+H` to create, `Ctrl+Shift+V` to verify)
@@ -74,8 +88,10 @@ Tip: the command line below the panels runs commands in the current folder, and 
 - Verification understands GNU (`hash *file`), BSD (`SHA256 (file) = hash`) and SFV formats.
 
 ### Archives
-- Browse **ZIP, TAR and TAR.GZ** files like folders: press `Enter` on an archive (`Ctrl+PgDn` forces opening as ZIP) and copy files out with `F5`.
-- **Pack** (`Alt+F5`) to ZIP / TAR / TAR.GZ and **extract** (`Alt+F9`), optionally each archive into its own folder.
+- Browse archives like folders – **ZIP, 7Z, RAR (including RAR5), TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2 and XZ**: press `Enter` on an archive (`Ctrl+PgDn` tries to open any file as an archive) and copy files out with `F5`.
+- **Password-protected** 7z and RAR archives: Nova Commander asks for the password when you open or extract them.
+- **Extract** (`Alt+F9`), optionally each archive into its own folder. Solid 7z and RAR archives are extracted in one pass, which is much faster than file by file.
+- **Pack** (`Alt+F5`) to ZIP, TAR, TAR.GZ and TAR.BZ2 – and, if [7-Zip](https://www.7-zip.org) is installed, to **7Z** (best compression) and **password-protected 7Z or ZIP** (AES-256; 7Z also hides the file names).
 - Protected against "zip slip": entries pointing outside the target folder are skipped.
 
 ### Network: FTP, FTPS and SFTP (`Ctrl+N`)
@@ -92,14 +108,60 @@ Tip: the command line below the panels runs commands in the current folder, and 
 - **Compare with BASE** (`Ctrl+Alt+D`), a list of all **working copy changes**, add, revert, delete, mark as resolved, `svn:ignore`, cleanup, checkout, copy URL and the TortoiseSVN repository browser.
 - Renaming a versioned file (`F2`) uses `svn move`, so its history is kept.
 - If the server asks for a user name and password, you are prompted, and SVN can remember them securely. HTTPS servers with an untrusted certificate can be trusted for the current session.
-- Requires the `svn.exe` command-line client, found automatically on PATH or in TortoiseSVN (with "command line client tools"), SlikSVN or VisualSVN. You can also set the path in the menu: **SVN → Path to svn.exe**.
+- Requires the `svn.exe` command-line client, found automatically on PATH or in TortoiseSVN (with "command line client tools"), SlikSVN or VisualSVN. You can also set the path in the menu: **SVN -> Path to svn.exe**.
+
+### Git
+- **Status right in the panel** for any folder inside a Git repository: the *VCS* column marks modified (M), added (A), deleted (D), untracked (?) and conflicted (C) files, and folders with changes inside. The status bar shows the branch, how many commits are waiting to be pushed or pulled, and the number of changed files.
+- **Changed files** (`Ctrl+Alt+G`) lists everything that changed in the repository in one panel – review, copy, pack or delete the files directly.
+- **Compare with last commit** (`Ctrl+Alt+D`), **stage**, **discard changes**, **commit** (`Ctrl+Shift+K`, all changes or only staged ones), **pull** (`Ctrl+Shift+U`, fast-forward only), **fetch** and **switch branch** – from the right-click menu or the command palette. The SVN shortcuts do the Git equivalent inside a Git repository.
+- Requires Git for Windows (found automatically). Git never asks for a password in the background; for private remotes use the Git credential manager. Turn the Git status off in *Settings -> External programs*.
+
+### Shelf: collect files from anywhere
+- Press `Alt+S` to put the selected files and folders on the **shelf**, then go to other folders and add more. Nothing is copied yet.
+- `Alt+Shift+S` shows the shelf in a panel: copy (`F5`), move (`F6`), pack (`Alt+F5`), label or delete everything at once. *Copy shelf here* / *Move shelf here* (command palette) put it all into the current folder.
+- The shelf is remembered between sessions and follows files you rename or move in Nova Commander.
+
+### Tidy up a folder (`Ctrl+Alt+T`)
+- Sorts the loose files of the current folder into subfolders **by type** (Images, Documents, Videos, Music, Archives, Programs, Code, Fonts, Other), **by month** (2026-12, 2026-11...) or **by extension**. Great for Downloads or a camera folder.
+- You see a summary before anything moves. Existing folders are reused, name clashes get a number, hidden files, shortcuts and unfinished downloads stay where they are, and `Ctrl+Z` puts everything back.
+
+### Smart folders (`Ctrl+Alt+F`)
+- A smart folder is a saved search that opens in a panel like a normal folder and always shows the current matches from the file index – for example *Documents changed this week*, *Photos from the last 30 days* or *Big videos (over 1 GB)*.
+- Search with `Ctrl+E`, then choose *Save current search as a smart folder* in the command palette. With *This folder only* ticked, the smart folder keeps that folder as its scope.
+
+### Duplicate files in seconds
+- **Duplicate files here** (command palette) finds files with identical content below the current folder. With the file index on, files of the same size are found instantly; only those are compared, first by their first 64 KB and then completely.
+- The results open in a panel with the oldest copy of each file left unselected and all other copies selected, and the status bar shows how much space you can free. Press `F8` to move the extra copies to the Recycle Bin.
+
+### File index and instant search
+- **Search in the panel** (`Ctrl+E`): a search box opens at the top of the panel and the results replace the file list while you type. They are ordinary files: copy, move, delete, rename, pack, label or open them with the usual keys. A *Folder* column shows where each file is, the status bar shows the exact number of matches and how long the search took, and *This folder only* limits the search to the folder you started from. `Down` or `Enter` jumps into the results, `Esc` takes you back to the folder.
+- **Instant search window** (`Ctrl+Shift+E`) shows results while you type – usually in a few milliseconds, even with millions of files. Words match file names; you can also use `*.pdf`, path parts like `src\views`, `ext:jpg,png`, `size:>100M`, `size:<1K`, `folder:` and `file:`. Tick *Only in the current folder* to limit the search.
+- `Enter` goes to the file, `Ctrl+Enter` opens it, and *Show in panel* puts all results into a panel for copying, deleting or packing.
+- **Largest files here** (`Ctrl+Shift+B`) lists the 500 biggest files below the current folder, sorted by size.
+- **Recently changed files here** (`Ctrl+Shift+R`) lists the 500 most recently modified files below the current folder – handy for "where did I save that?".
+- **Disk usage** (`Ctrl+Alt+U`) shows what takes up the space, folder by folder, with size bars and percentages. Double-click to go deeper, `Backspace` to go up. With the index it is instant; without it the folders are measured on the fly.
+- **Empty folders here** (command palette) lists empty folders below the current folder, ready to be deleted with `F8`.
+- More search filters: `modified:today`, `modified:<7d` (changed within 7 days), `modified:>1y` (older than a year); units `m`, `h`, `d`, `w`, `mo`, `y`.
+- **Fast first start on NTFS:** when there is no saved index yet, Nova Commander reads the list of all file names straight from the drive's master file table, which takes seconds instead of minutes. Windows asks once for administrator rights for this; if you say no, the normal scan is used. Search works right away, folder sizes follow after the normal scan in the background. You can turn this off in *Settings -> File index*.
+- The index covers all fixed drives, works without administrator rights and stays up to date while Nova Commander runs. It is saved regularly and on exit, so it is ready immediately at the next start; a quiet background check then picks up changes made in the meantime.
+- It stays out of your way: scanning runs with low CPU **and disk** priority, hard drives (HDD) are read by a single thread to avoid slow head seeks, and while Nova Commander copies, moves or extracts files the index waits and applies all changes in one batch afterwards. Large batches of outside changes are handled per folder, not per file.
+- It uses roughly 80-100 MB of memory per million files. Turn it off or rebuild it from the command palette (*Turn file index on / off*, *Rebuild file index*).
 
 ### Tools
 - **Find files** (`Alt+F7`) by name mask or regular expression, by content, size and date – in several folders at once (separate them with `;`). Searching uses all CPU cores, and results can be sent to a panel for further work.
 - **Find duplicates** quickly: files are compared by size first, then by a fast hash of their beginning and end, and only real candidates are read completely. One click selects all duplicates except the oldest copy, so you can delete them with `F8`.
 - **Synchronize folders** (`Ctrl+Shift+S`) by date and size or by content; change the direction for each file with a click.
+- **Find and replace in files** (`Ctrl+Alt+R`) in the selected files and folders: plain text or regular expressions (with `$1` groups), match case, whole words and file masks. A preview shows every changed line before anything is written; encoding, BOM and line endings are kept, binary files are skipped, and `Ctrl+Z` restores the originals.
 - **Compare file contents** (`Ctrl+Shift+D`) with a side-by-side text diff, navigation between changes (`F7` / `Shift+F7`) and a "changes only" view. Binary files are compared byte by byte.
-- **Quick view** (`F3`) for images, text and hex.
+- **Viewer** (`F3`) and **quick view in the other panel** (`Ctrl+Q`, follows the cursor as you move):
+  - images with zoom (`Z` toggles fit / 100 %, `Ctrl` + mouse wheel zooms), including formats Windows can show such as HEIC or WebP,
+  - text with find (`Ctrl+F`, `F3` / `Shift+F3`), line wrapping (`W`), encoding choice (UTF-8, UTF-16, Windows and DOS code pages; detected automatically) and *Load whole file* for big logs,
+  - hex view for binary files, audio and video playback, the contents of archives, the size and largest items of folders, and the Windows preview image of PDFs, Office documents and other files.
+- **Thumbnails view** (`Ctrl+Shift+T`) shows large previews of images, videos and documents instead of the list; thumbnails load in the background only for what is visible.
+- **Windows context menu** (`Shift+F10` or *More options* in the right-click menu) – the same menu as in File Explorer, with *Open with*, *Send to* and entries added by other programs.
+- **Custom tools** (`Alt+X`) – run your own commands on the current file, the selection or the folder (set them up in Settings).
+- **Calculate all folder sizes** (`Alt+Shift+Enter`) in the current panel at once, in parallel. Then sort by size to see what takes up the space.
+- **Which program is using the file** (`Ctrl+Alt+L`) lists the programs that keep the selected files open and can end them. When a copy, move, delete or rename fails because a file is in use, the error message names the program too.
 - **Command line** under the panels: `Enter` runs `cmd /k`, `Shift+Enter` runs `cmd /c`, `Ctrl+Enter` inserts the file name, `Up` / `Down` browse the history.
 
 ## Keyboard shortcuts
@@ -129,13 +191,34 @@ Tip: the command line below the panels runs commands in the current folder, and 
 | ``Ctrl+` `` | terminal here | `Alt+T` | light / dark theme |
 | `Ctrl+Shift+U` | SVN update | `Ctrl+Shift+K` | SVN commit |
 | `Ctrl+Shift+L` | SVN log | `Ctrl+Alt+D` | SVN compare with BASE |
+| `Ctrl+G` | go to folder | `Shift+F7` | move selection into a new folder |
+| `Alt+Shift+Enter` | calculate all folder sizes | `Ctrl+Alt+L` | which program is using the file |
+| `Ctrl+Alt+P` | pause / resume all operations | `Ctrl+Z` | undo last operation |
+| `Ctrl+E` | search in the panel (file index) | `Ctrl+Shift+B` | largest files here |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy / cut / paste (File Explorer compatible) | `Ctrl+Alt+U` | disk usage |
+| `Ctrl+Shift+R` | recently changed files here | `Alt+W` | workspaces |
+| `Ctrl+Q` | quick view in the other panel | `Ctrl+Shift+T` | thumbnails / details |
+| `Shift+F10` | Windows context menu | `Alt+X` | custom tools |
+| `Ctrl+,` | settings | `Ctrl+Alt+R` | find and replace in files |
+| `Ctrl+1` ... `Ctrl+7` / `Ctrl+0` | color label / remove | `Ctrl+Shift+0` | labeled files |
+| `Ctrl+Shift+E` | instant search window | `Esc` | leave panel search |
+| `Alt+S` | add to shelf | `Alt+Shift+S` | show shelf |
+| `Ctrl+Alt+T` | tidy up this folder | `Ctrl+Alt+F` | smart folders |
+| `Ctrl+Alt+G` | Git: changed files | `Ctrl+Alt+D` | compare with BASE / last commit |
 
 ## Settings
 
-Settings are stored in `%AppData%\NovaCommander\settings.json` and saved safely, so they survive a crash. Useful options:
+Open **Settings** with `Ctrl+,` or the gear button in the title bar:
 
-- **`Parallelism`** – how many files are processed at once. For hard drives (HDD) use 1–2, for fast NVMe SSDs 8 or more.
-- **`UpdateFeed`** – where updates come from. The default is this GitHub repository; it can also be another GitHub repository, a web server URL or a shared folder with Velopack release files.
+- **General** – theme, accent color (violet, blue, teal, green, orange, pink, red), hidden files, verify copies by default, how many files are processed at once (1–2 for hard drives, 8+ for fast SSDs), automatic updates and the update source.
+- **File index** – turn it on or off, choose drives, fast first indexing on NTFS, folder sizes from the index, and how often the saved index is checked at startup.
+- **External programs** – paths to `svn.exe` and 7-Zip (both are found automatically when installed).
+- **Keyboard shortcuts** – give any command your own shortcut. Default shortcuts keep working unless you assign them to another command.
+- **Custom tools** – add your own commands (your editor, a script, a converter) with a name, program, arguments and an optional shortcut.
+
+Settings are stored in `%AppData%\NovaCommander\settings.json` and saved safely, so they survive a crash.
+
+**Portable mode:** put an empty file named `portable.txt` next to `NovaCommander.exe` and all settings and the file index are kept in a `Data` folder beside the program – handy for a USB stick.
 
 Dates and numbers follow your Windows regional settings.
 
@@ -149,7 +232,10 @@ Dates and numbers follow your Windows regional settings.
 | Copying | `CopyFileEx`, parallel small files, unbuffered I/O for huge files, pre-allocated targets on remote transfers |
 | Hashing | one pass for all algorithms, double buffering, optimized CRC32 (slice-by-8) and xxHash64 |
 | Search | worker threads share a queue of folders through a `Channel` (work stealing) |
-| UI | progress is polled about 7× per second, frozen brushes, no heavy effects in the panels |
+| File index | names read from the NTFS master file table on the first start, parallel scan in Windows background mode (low CPU and I/O priority, one thread on HDDs), compact in-memory tables searched on all cores, hash lookup in large folders, live updates batched during file operations, binary cache saved in the background |
+| Duplicates | size groups straight from the index, then xxHash64 of the first 64 KB, full hash only for files that still match |
+| Git | one `git status --porcelain` call per folder change, parsed in the background; no polling |
+| UI | progress is polled about 7 times per second, frozen brushes, no heavy effects in the panels |
 
 ## Building from source
 
@@ -167,10 +253,11 @@ Updates are only active in an installed copy; when you run the app from Visual S
 
 ```
 Program.cs          entry point (starts Velopack, then the WPF app)
-Native/             Windows API calls (CopyFileEx, shell icons, Recycle Bin, DWM, hard links, natural sort)
+Native/             Windows API calls (CopyFileEx, shell icons and thumbnails, Explorer context menu, Recycle Bin, DWM, hard links, natural sort)
 Services/           file operations, hashing, checksums, search, multi-rename, diff, sync, settings,
-                    SvnService (svn.exe with XML output), UpdateService (Velopack)
-Services/Vfs/       virtual file systems: local, archives, FTP/FTPS (own client), SFTP, server profiles (DPAPI)
+                    SvnService (svn.exe with XML output), GitService (git.exe porcelain status), file index,
+                    shelf, tidy up, duplicate finder, UpdateService (Velopack)
+Services/Vfs/       virtual file systems: local, archives (ZIP/TAR built in, 7z/RAR/bz2/xz via SharpCompress), FTP/FTPS (own client), SFTP, server profiles (DPAPI)
 ViewModels/         panels, tabs and the main command registry
 Views/              main window, file panel, dialogs and tool windows
 Themes/             Dark.xaml and Light.xaml (color palettes), Controls.xaml (styles)
@@ -184,11 +271,11 @@ build/release.ps1   local release build with Velopack
 Releases are built and published by GitHub Actions:
 
 ```powershell
-git tag v2.2.0
-git push origin v2.2.0
+git tag v1.0.1
+git push origin v1.0.1
 ```
 
-Alternatively, go to **Actions → Release → Run workflow** and enter a version number. The workflow builds a self-contained app, writes release notes from the commits since the previous tag, creates a delta package against the previous version and uploads everything to GitHub Releases. Versions with a suffix, such as `2.2.0-beta.1`, are published as pre-releases. The **Build** workflow checks every push and pull request to `production`.
+Alternatively, go to **Actions -> Release -> Run workflow** and enter a version number. The workflow builds a self-contained app, writes release notes from the commits since the previous tag, creates a delta package against the previous version and uploads everything to GitHub Releases. Versions with a suffix, such as `1.1.0-beta.1`, are published as pre-releases. The **Build** workflow checks every push and pull request to `production`.
 
 To build an installer locally:
 
