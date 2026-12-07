@@ -41,6 +41,14 @@
                         <CheckBox x:Name="UpdatesCheck" Content="Check for updates automatically" Margin="0,8,0,0"/>
                         <TextBlock Style="{StaticResource Label}" Text="Files processed at once (1-2 for hard drives, 8+ for fast SSDs)" Margin="0,16,0,4"/>
                         <TextBox x:Name="ParallelBox" Width="100" HorizontalAlignment="Left"/>
+                        <CheckBox x:Name="RamBufferCheck" Margin="0,16,0,0"
+                                  Content="Copy large files (16 MB and more) through a RAM buffer"/>
+                        <TextBlock Style="{StaticResource Label}" Margin="0,8,0,4" TextWrapping="Wrap"
+                                   Text="RAM buffer size in MB (64-16384, at most a quarter of the installed memory is used)"/>
+                        <TextBox x:Name="RamBufferBox" Width="100" HorizontalAlignment="Left"
+                                 IsEnabled="{Binding IsChecked, ElementName=RamBufferCheck}"/>
+                        <TextBlock Margin="0,4,0,0" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"
+                                   Text="The file is read into memory in large blocks and written from there. Between two drives reading and writing run at the same time; on the same drive the buffer is filled first and then written, so the disk does not jump back and forth. Helps most with hard drives, USB drives and copies within one disk. Moves within one drive stay instant renames."/>
                         <TextBlock Style="{StaticResource Label}" Text="Update source (GitHub repository or a URL / folder with releases.win.json)" Margin="0,16,0,4"/>
                         <TextBox x:Name="FeedBox"/>
                         <TextBlock x:Name="PortableText" Margin="0,16,0,0" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>

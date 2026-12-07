@@ -64,6 +64,7 @@ public sealed class MainViewModel : ObservableObject
         _isDark = settings.DarkTheme;
         _showHidden = settings.ShowHidden;
         _ops.Parallelism = Math.Clamp(settings.Parallelism, 1, 32);
+        FileOperationService.RamBufferBytes = settings.RamBuffer ? RamBufferedCopy.EffectiveBytes(settings.RamBufferMb) : 0;
         SvnService.Reset(settings.SvnPath);
         SevenZip.Reset(settings.SevenZipPath);
         LabelStore.Load(Path.Combine(Settings.DataFolder, "labels.json"));
@@ -328,6 +329,7 @@ public sealed class MainViewModel : ObservableObject
         ThemeManager.ApplyAccent(Settings.Accent);
         ShowHidden = Settings.ShowHidden;
         _ops.Parallelism = Math.Clamp(Settings.Parallelism, 1, 32);
+        FileOperationService.RamBufferBytes = Settings.RamBuffer ? RamBufferedCopy.EffectiveBytes(Settings.RamBufferMb) : 0;
         SvnService.Reset(Settings.SvnPath);
         SevenZip.Reset(Settings.SevenZipPath);
         if (Settings.EffectiveUpdateFeed != Updates.Feed) Updates = new UpdateService(Settings.EffectiveUpdateFeed);

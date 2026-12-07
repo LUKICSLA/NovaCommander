@@ -7,8 +7,8 @@ public enum ConflictChoice { Overwrite, OverwriteAll, Skip, SkipAll, OverwriteOl
 /// <summary>
 /// Multithreaded file operations:
 /// - small files (&lt; 16 MB) in parallel
-/// - large files sequentially via CopyFileEx with progress
-/// - huge files (&gt; 256 MB) unbuffered, bypassing the RAM cache
+/// - large files sequentially via CopyFileEx with progress, or through a RAM buffer when enabled in settings
+/// - huge files (&gt; 256 MB) unbuffered, bypassing the Windows file cache
 /// - move on the same drive = instant rename
 /// </summary>
 public sealed partial class FileOperationService
@@ -17,6 +17,9 @@ public sealed partial class FileOperationService
     private const long NoBufferLimit = 256L * 1024 * 1024;
 
     public int Parallelism { get; set; } = Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
+
+    /// <summary>RAM buffer for large files (&gt;= 16 MB) in bytes; 0 = off (CopyFileEx)</summary>
+    public static long RamBufferBytes { get; set; }
 
     public delegate Task<ConflictChoice> ConflictResolver(string source, string target);
 
@@ -168,7 +171,7 @@ public sealed partial class FileOperationService
     {
         long weight = verify ? 2 : 1; // verification reads the file once more
         long accounted = 0;
-        void Account(long n) { accounted += n; Interlocked.Add(ref job.BytesDone, n); }
+        void Account(long n) { Interlocked.Add(ref accounted, n); Interlocked.Add(ref job.BytesDone, n); } // may run on 2 threads (RAM copy)
         try
         {
             await job.PausePointAsync(ct).ConfigureAwait(false);
@@ -185,33 +188,52 @@ public sealed partial class FileOperationService
                 ClearReadOnly(dst);
             }
 
-            long reported = 0;
-            Win32.CopyProgressRoutine? cb = null;
-            if (withProgress)
+            long ramBytes = RamBufferBytes;
+            if (withProgress && ramBytes > 0 && len >= SmallFileLimit)
             {
-                cb = (total, transferred, _, _, _, _, _, _, _) =>
+                long copied = 0;
+                try
                 {
-                    long delta = transferred - reported;
-                    reported = transferred;
-                    Account(delta);
-                    try { job.PausePoint(ct); } // blocking here pauses the kernel copy
-                    catch (OperationCanceledException) { return Win32.PROGRESS_CANCEL; }
-                    return ct.IsCancellationRequested ? Win32.PROGRESS_CANCEL : Win32.PROGRESS_CONTINUE;
-                };
+                    await RamBufferedCopy.CopyAsync(src, dst, len, ramBytes, SameVolume(src, dst), len >= NoBufferLimit,
+                        n => { Interlocked.Add(ref copied, n); Account(n); }, job.PausePointAsync, ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    TryDelete(dst); // no half-written files
+                    throw;
+                }
+                Account(len - Interlocked.Read(ref copied));
             }
+            else
+            {
+                long reported = 0;
+                Win32.CopyProgressRoutine? cb = null;
+                if (withProgress)
+                {
+                    cb = (total, transferred, _, _, _, _, _, _, _) =>
+                    {
+                        long delta = transferred - reported;
+                        reported = transferred;
+                        Account(delta);
+                        try { job.PausePoint(ct); } // blocking here pauses the kernel copy
+                        catch (OperationCanceledException) { return Win32.PROGRESS_CANCEL; }
+                        return ct.IsCancellationRequested ? Win32.PROGRESS_CANCEL : Win32.PROGRESS_CONTINUE;
+                    };
+                }
 
-            uint flags = len >= NoBufferLimit ? Win32.COPY_FILE_NO_BUFFERING : 0;
-            try
-            {
-                Win32.CopyFile(src, dst, cb, flags);
+                uint flags = len >= NoBufferLimit ? Win32.COPY_FILE_NO_BUFFERING : 0;
+                try
+                {
+                    Win32.CopyFile(src, dst, cb, flags);
+                }
+                catch (OperationCanceledException)
+                {
+                    TryDelete(dst); // no half-written files
+                    throw;
+                }
+                GC.KeepAlive(cb);
+                Account(len - reported);
             }
-            catch (OperationCanceledException)
-            {
-                TryDelete(dst); // no half-written files
-                throw;
-            }
-            GC.KeepAlive(cb);
-            Account(len - reported);
 
             if (verify)
             {

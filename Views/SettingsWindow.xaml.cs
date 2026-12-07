@@ -47,6 +47,8 @@ public partial class SettingsWindow : ToolWindow
         VerifyCheck.IsChecked = _s.VerifyCopy;
         UpdatesCheck.IsChecked = _s.AutoCheckUpdates;
         ParallelBox.Text = _s.Parallelism.ToString(CultureInfo.InvariantCulture);
+        RamBufferCheck.IsChecked = _s.RamBuffer;
+        RamBufferBox.Text = _s.RamBufferMb.ToString(CultureInfo.InvariantCulture);
         FeedBox.Text = _s.UpdateFeed;
         PortableText.Text = Settings.IsPortable
             ? $"Portable mode: settings and the index are stored in {Settings.DataFolder}"
@@ -200,6 +202,7 @@ public partial class SettingsWindow : ToolWindow
     private void OnSave(object sender, RoutedEventArgs e)
     {
         if (!int.TryParse(ParallelBox.Text.Trim(), out int par) || par is < 1 or > 32) { ErrorText.Text = "⚠ Files processed at once: 1-32"; return; }
+        if (!int.TryParse(RamBufferBox.Text.Trim(), out int ramMb) || ramMb is < 64 or > 16384) { ErrorText.Text = "⚠ RAM buffer: 64-16384 MB"; return; }
         if (!double.TryParse(CheckHoursBox.Text.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double hours) || hours < 0)
         { ErrorText.Text = "⚠ Index check: enter hours (0 = always)"; return; }
 
@@ -209,6 +212,8 @@ public partial class SettingsWindow : ToolWindow
         _s.VerifyCopy = VerifyCheck.IsChecked == true;
         _s.AutoCheckUpdates = UpdatesCheck.IsChecked == true;
         _s.Parallelism = par;
+        _s.RamBuffer = RamBufferCheck.IsChecked == true;
+        _s.RamBufferMb = ramMb;
         _s.UpdateFeed = FeedBox.Text.Trim();
 
         _s.IndexEnabled = IndexCheck.IsChecked == true;

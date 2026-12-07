@@ -66,6 +66,7 @@ Tip: the command line below the panels runs commands in the current folder, and 
 
 ### Working with files
 - **Copy and move** with parallel processing of small files. Very large files skip the system cache, and moves on the same drive are instant.
+- **RAM buffer for large files** (Settings → General): files of 16 MB and more are read into memory in large blocks and written from there. Between two drives reading and writing overlap; on one drive the buffer is filled first and then flushed, so a hard drive does not seek back and forth. The buffer size is adjustable (capped at a quarter of the installed memory).
 - **Pause and resume** any running operation with the pause button on its card, or all of them at once with `Ctrl+Alt+P` – handy when you need the disk or network for something else.
 - **Operation queue:** choose *Add to queue* in the copy / move dialog and the transfer starts only after the previously queued ones finish. Queued transfers don't compete for the same disk, which is usually faster on HDDs and network drives.
 - **Verify copied files:** an option in the copy / move dialog re-reads every copy straight from the disk (bypassing the cache) and compares it with the source using xxHash64. A copy that doesn't match is removed and reported, and the source of a move is kept.

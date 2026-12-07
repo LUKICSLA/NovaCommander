@@ -27,6 +27,10 @@ public sealed class Settings
     public List<string> CommandHistory { get; set; } = new();
     public Dictionary<string, FolderVisit> FolderVisits { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool VerifyCopy { get; set; }
+    /// <summary>Copy large files (16 MB and more) through a block of RAM instead of CopyFileEx</summary>
+    public bool RamBuffer { get; set; }
+    /// <summary>Size of the RAM buffer in MB (capped at a quarter of the physical memory)</summary>
+    public int RamBufferMb { get; set; } = 512;
     public bool IndexEnabled { get; set; } = true;
     /// <summary>Indexed drives; empty = all fixed drives</summary>
     public List<string> IndexDrives { get; set; } = new();
