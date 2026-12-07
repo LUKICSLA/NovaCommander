@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text;
 using System.Windows.Input;
 using NovaCommander.Mvvm;
 
@@ -54,6 +55,7 @@ public sealed class FileJob : ObservableObject
     public bool IsDone { get => _isDone; private set => Set(ref _isDone, value); }
     public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
     public bool HasErrors => !Errors.IsEmpty;
+    public TimeSpan Elapsed => _sw.Elapsed;
 
     public void AddError(string msg) => Errors.Enqueue(msg);
 
@@ -132,7 +134,7 @@ public sealed class FileJob : ObservableObject
         long cap = Interlocked.Read(ref RamCapacity);
         if (cap > 0)
         {
-            string ram = $"RAM {Format.Size(Math.Max(0, Interlocked.Read(ref RamBuffered)))} / {Format.Size(cap)}  •  {RamMode}";
+            string ram = $"RAM {Format.Size(Math.Max(0, Interlocked.Read(ref RamBuffered)))}/{Format.Size(cap)}";
             Detail = Detail.Length > 0 ? Detail + "  •  " + ram : ram;
         }
     }
@@ -152,5 +154,26 @@ public sealed class FileJob : ObservableObject
             ? "average " + Format.Speed(total / _sw.Elapsed.TotalSeconds) : "";
         IsDone = true;
         OnPropertyChanged(nameof(HasErrors));
+        if (Interlocked.Exchange(ref _logged, 1) == 0) WriteLog(cancelled);
+    }
+
+    private int _logged;
+
+    /// <summary>One history line per operation, failed items below it</summary>
+    private void WriteLog(bool cancelled)
+    {
+        var sb = new StringBuilder();
+        sb.Append(Title).Append(" | ").Append(Status);
+        long files = Interlocked.Read(ref FilesDone), totalFiles = Interlocked.Read(ref TotalFiles);
+        long total = Interlocked.Read(ref TotalBytes);
+        if (totalFiles > 0) sb.Append($" | {Format.Number(files)}/{Format.Number(totalFiles)} files");
+        if (total > 0) sb.Append($" | {Format.Size(total)} processed");
+        sb.Append($" | {Format.Eta(_sw.Elapsed)}");
+        if (Detail.Length > 0) sb.Append(" | ").Append(Detail);
+        const int max = 100;
+        foreach (var err in Errors.Take(max)) sb.Append("\n! ").Append(err);
+        if (Errors.Count > max) sb.Append($"\n! ... and {Errors.Count - max} more");
+        if (HasErrors || cancelled) Log.Warn(Kind.ToString(), sb.ToString());
+        else Log.Info(Kind.ToString(), sb.ToString());
     }
 }

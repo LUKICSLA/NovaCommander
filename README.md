@@ -21,7 +21,7 @@
 - **Smart helpers.** Collect files from many folders on a shelf, tidy up a messy Downloads folder with one command, open saved searches like folders and find duplicates in seconds.
 - **Keyboard first, mouse friendly.** Every action has a shortcut, and the command palette (`Ctrl+Shift+P`) finds any feature by name.
 - **Looks good.** A clean, modern interface with gradient accents and a dark or light theme (`Alt+T`).
-- **Updates itself.** New versions are delivered automatically, including small delta updates.
+- **Updates itself.** New versions are delivered automatically, including small delta updates – choose the tested *Stable* channel or the automatic *Nightly* builds.
 
 ## Installation
 
@@ -65,8 +65,10 @@ Tip: the command line below the panels runs commands in the current folder, and 
 - The icon in the path bar shows where you are: a drive, an archive, a server or search results.
 
 ### Working with files
-- **Copy and move** with parallel processing of small files. Very large files skip the system cache, and moves on the same drive are instant.
+- **Copy and move** with parallel processing of small files. Very large files skip the system cache, and moves on the same drive are instant. With a hard drive on either side, fewer files are copied at once (one at a time within one hard drive), so the disk does not seek between files.
+- **Progress on the taskbar button** for all running operations (yellow when paused, red with errors), and a **Windows notification** when an operation longer than 10 seconds finishes while Nova Commander is in the background – click it to bring the window back (Settings → General).
 - **RAM buffer for large files** (Settings → General): files of 16 MB and more are read into memory in large blocks and written from there. Reading and writing overlap; within one hard drive (also between two of its partitions) the buffer is filled first and then flushed, so the disk does not seek back and forth. The progress line shows how full the buffer is. The buffer size is adjustable (capped at a quarter of the installed memory).
+- **Log** (Settings → General, on by default): daily text files in the settings folder under `Logs` with every finished operation (what, where, how many files, size, time, average speed, failed items), the speed of each large-file copy – with the RAM buffer also how busy reading and writing were, so you can see which drive is the bottleneck – and unexpected errors with details. Old logs are deleted after 30 days (adjustable). *Open log* and *Show log folder in panel* are in the command palette.
 - **Pause and resume** any running operation with the pause button on its card, or all of them at once with `Ctrl+Alt+P` – handy when you need the disk or network for something else.
 - **Operation queue:** choose *Add to queue* in the copy / move dialog and the transfer starts only after the previously queued ones finish. Queued transfers don't compete for the same disk, which is usually faster on HDDs and network drives.
 - **Verify copied files:** an option in the copy / move dialog re-reads every copy straight from the disk (bypassing the cache) and compares it with the source using xxHash64. A copy that doesn't match is removed and reported, and the source of a move is kept.
@@ -211,7 +213,7 @@ Tip: the command line below the panels runs commands in the current folder, and 
 
 Open **Settings** with `Ctrl+,` or the gear button in the title bar:
 
-- **General** – theme, accent color (violet, blue, teal, green, orange, pink, red), hidden files, verify copies by default, how many files are processed at once (1–2 for hard drives, 8+ for fast SSDs), automatic updates and the update source.
+- **General** – theme, accent color (violet, blue, teal, green, orange, pink, red), hidden files, verify copies by default, how many files are processed at once (1–2 for hard drives, 8+ for fast SSDs; hard drives are limited automatically), the RAM buffer for large files, the log, notifications, automatic updates, the update channel (*Stable* or *Nightly*) and the update source.
 - **File index** – turn it on or off, choose drives, fast first indexing on NTFS, folder sizes from the index, and how often the saved index is checked at startup.
 - **External programs** – paths to `svn.exe` and 7-Zip (both are found automatically when installed).
 - **Keyboard shortcuts** – give any command your own shortcut. Default shortcuts keep working unless you assign them to another command.
@@ -222,6 +224,12 @@ Settings are stored in `%AppData%\NovaCommander\settings.json` and saved safely,
 **Portable mode:** put an empty file named `portable.txt` next to `NovaCommander.exe` and all settings and the file index are kept in a `Data` folder beside the program – handy for a USB stick.
 
 Dates and numbers follow your Windows regional settings.
+
+### Update channels
+
+- **Stable** – tested releases (`vX.Y.Z` tags, `release.yml`).
+- **Nightly** – built automatically every night by `.github/workflows/nightly.yml`, only when there are new commits on `production`. Versions look like `1.0.2-nightly.20261208.15` (the next patch after the newest stable version), are published as GitHub pre-releases in the Velopack channel `nightly`, and only the last 10 are kept. Run it by hand from *Actions → Nightly → Run workflow*.
+- Switching back from Nightly to Stable offers the newest stable version even though it is lower than the installed nightly.
 
 ## Under the hood
 

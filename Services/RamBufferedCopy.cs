@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Microsoft.Win32.SafeHandles;
@@ -58,8 +59,8 @@ internal static class RamBufferedCopy
 
     /// <summary>
     /// Copies <paramref name="src"/> to <paramref name="dst"/> (overwrites), keeps timestamps and basic attributes.
-    /// <paramref name="progress"/> gets half of each block when it is read and the other half when it is written;
-    /// it may be called from two threads at once. The job shows how much of the buffer is filled.
+    /// <paramref name="progress"/> counts written bytes only, so the speed shown is the real one from the start;
+    /// what is read ahead shows in the job as "RAM x/y".
     /// </summary>
     public static async Task CopyAsync(FileJob job, string src, string dst, long len, long bufferBytes, bool sameHardDisk, bool unbuffered,
         Action<long> progress, CancellationToken ct)
@@ -68,32 +69,35 @@ internal static class RamBufferedCopy
         var attrs = File.GetAttributes(src);
         var created = File.GetCreationTimeUtc(src);
         var written = File.GetLastWriteTimeUtc(src);
-        if (File.Exists(dst)) File.SetAttributes(dst, FileAttributes.Normal); // a hidden target cannot be replaced
 
         int count = (int)Math.Max(1, (Math.Min(bufferBytes, len) + BlockSize - 1) / BlockSize);
         var blocks = new List<Block>(count);
         Interlocked.Exchange(ref job.RamBuffered, 0);
-        job.RamMode = sameHardDisk
-            ? "same hard drive: fill RAM, then write"
-            : $"{PhysicalDisk.Describe(src)} -> {PhysicalDisk.Describe(dst)}: read and write at once";
+        job.RamMode = sameHardDisk ? "same HDD" : $"{PhysicalDisk.Describe(src)}→{PhysicalDisk.Describe(dst)}";
         Interlocked.Exchange(ref job.RamCapacity, (long)count * BlockSize);
+        bool targetTouched = false; // the target is deleted on failure only after we started replacing it
+        var stats = new Stats();
+        long started = Stopwatch.GetTimestamp();
         try
         {
             for (int i = 0; i < count; i++) blocks.Add(Rent());
 
             using (var input = Open(src, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan, unbuffered, 0, out bool inNoBuf))
-            using (var output = Open(dst, FileMode.Create, FileAccess.Write, FileShare.None, FileOptions.None, unbuffered, len, out bool outNoBuf))
             {
-                var writer = new Writer(output, outNoBuf);
+                if (File.Exists(dst)) File.SetAttributes(dst, FileAttributes.Normal); // a hidden target cannot be replaced
+                using var output = Open(dst, FileMode.Create, FileAccess.Write, FileShare.None, FileOptions.None, unbuffered, len, out bool outNoBuf);
+                targetTouched = true; // from here the old target is gone
+                var writer = new Writer(output, outNoBuf, stats);
+                stats.Uncached = (inNoBuf ? "read" : "") + (inNoBuf && outNoBuf ? "+" : "") + (outNoBuf ? "write" : "");
 
                 // read/write counters for the "RAM x / y" display
-                Action<long> onRead = n => { Interlocked.Add(ref job.RamBuffered, n); progress(n / 2); };
-                Action<long> onWritten = n => { Interlocked.Add(ref job.RamBuffered, -n); progress(n - n / 2); };
+                Action<long> onRead = n => Interlocked.Add(ref job.RamBuffered, n);
+                Action<long> onWritten = n => { Interlocked.Add(ref job.RamBuffered, -n); progress(n); };
 
                 if (sameHardDisk)
-                    await FillThenFlushAsync(input, inNoBuf, writer, blocks, len, onRead, onWritten, pausePoint, ct).ConfigureAwait(false);
+                    await FillThenFlushAsync(input, inNoBuf, writer, blocks, len, onRead, onWritten, pausePoint, stats, ct).ConfigureAwait(false);
                 else
-                    await PipelineAsync(input, inNoBuf, writer, blocks, len, onRead, onWritten, pausePoint, ct).ConfigureAwait(false);
+                    await PipelineAsync(input, inNoBuf, writer, blocks, len, onRead, onWritten, pausePoint, stats, ct).ConfigureAwait(false);
 
                 output.Dispose(); // close before the cached handle writes the last partial sector
                 writer.WriteTail(dst);
@@ -105,6 +109,13 @@ internal static class RamBufferedCopy
                                         FileAttributes.Archive | FileAttributes.NotContentIndexed;
             var a = attrs & keep;
             File.SetAttributes(dst, a == 0 ? FileAttributes.Normal : a);
+
+            LogResult(src, dst, len, (long)count * BlockSize, sameHardDisk, stats, Stopwatch.GetElapsedTime(started).TotalSeconds);
+        }
+        catch
+        {
+            if (targetTouched) { try { File.Delete(dst); } catch { } } // no half-written files
+            throw;
         }
         finally
         {
@@ -116,7 +127,7 @@ internal static class RamBufferedCopy
 
     // ------------------------------------------------------------------ same drive: fill RAM, then write it all
     private static async Task FillThenFlushAsync(SafeFileHandle input, bool inNoBuf, Writer writer, List<Block> blocks, long len,
-        Action<long> onRead, Action<long> onWritten, Func<CancellationToken, Task> pausePoint, CancellationToken ct)
+        Action<long> onRead, Action<long> onWritten, Func<CancellationToken, Task> pausePoint, Stats stats, CancellationToken ct)
     {
         long pos = 0;
         bool eof = false;
@@ -128,7 +139,7 @@ internal static class RamBufferedCopy
                 ct.ThrowIfCancellationRequested();
                 await pausePoint(ct).ConfigureAwait(false);
                 var b = blocks[filled];
-                b.Length = Fill(input, b, pos, len, inNoBuf);
+                b.Length = Fill(input, b, pos, len, inNoBuf, stats);
                 if (b.Length == 0) { eof = true; break; }
                 pos += b.Length;
                 onRead(b.Length);
@@ -148,7 +159,7 @@ internal static class RamBufferedCopy
 
     // ------------------------------------------------------------------ different drives: read and write at the same time
     private static async Task PipelineAsync(SafeFileHandle input, bool inNoBuf, Writer writer, List<Block> blocks, long len,
-        Action<long> onRead, Action<long> onWritten, Func<CancellationToken, Task> pausePoint, CancellationToken ct)
+        Action<long> onRead, Action<long> onWritten, Func<CancellationToken, Task> pausePoint, Stats stats, CancellationToken ct)
     {
         var free = Channel.CreateUnbounded<Block>();
         var full = Channel.CreateUnbounded<Block>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
@@ -166,7 +177,7 @@ internal static class RamBufferedCopy
                 {
                     await pausePoint(token).ConfigureAwait(false);
                     var b = await free.Reader.ReadAsync(token).ConfigureAwait(false);
-                    b.Length = Fill(input, b, pos, len, inNoBuf);
+                    b.Length = Fill(input, b, pos, len, inNoBuf, stats);
                     if (b.Length == 0) break; // the file got shorter
                     pos += b.Length;
                     onRead(b.Length);
@@ -199,7 +210,14 @@ internal static class RamBufferedCopy
 
     // ------------------------------------------------------------------ helpers
     /// <summary>Reads one block from <paramref name="pos"/>; fewer bytes only at the end of the file</summary>
-    private static int Fill(SafeFileHandle input, Block b, long pos, long len, bool noBuf)
+    private static int Fill(SafeFileHandle input, Block b, long pos, long len, bool noBuf, Stats stats)
+    {
+        long t0 = Stopwatch.GetTimestamp();
+        try { return FillCore(input, b, pos, len, noBuf); }
+        finally { stats.ReadTicks += Stopwatch.GetTimestamp() - t0; } // only the reader thread adds here
+    }
+
+    private static int FillCore(SafeFileHandle input, Block b, long pos, long len, bool noBuf)
     {
         var span = b.Memory.Span;
         int want = (int)Math.Min(BlockSize, len - pos);
@@ -231,6 +249,29 @@ internal static class RamBufferedCopy
         return File.OpenHandle(path, mode, access, share, options, prealloc);
     }
 
+    /// <summary>Time spent reading and writing (each counter has one thread only)</summary>
+    private sealed class Stats
+    {
+        public long ReadTicks;
+        public long WriteTicks;
+        public string Uncached = "";
+    }
+
+    /// <summary>
+    /// Log line for comparing with CopyFileEx: total speed plus how fast each side was while busy.
+    /// The side that was busy almost all the time is the bottleneck.
+    /// </summary>
+    private static void LogResult(string src, string dst, long len, long buffer, bool sameHardDisk, Stats s, double secs)
+    {
+        double read = (double)s.ReadTicks / Stopwatch.Frequency, write = (double)s.WriteTicks / Stopwatch.Frequency;
+        string mode = sameHardDisk ? "same HDD, fill then write" : $"{PhysicalDisk.Describe(src)}->{PhysicalDisk.Describe(dst)}, parallel";
+        static string Side(string name, long len, double busy, double total) =>
+            $"{name} {Format.Speed(len / Math.Max(busy, 0.001))} (busy {Math.Min(100, busy / Math.Max(total, 0.001) * 100):0}%)";
+        Log.Info("Copy", $"RAM {Format.Size(len)} {src} -> {dst} | {secs:0.0} s, {Format.Speed(len / Math.Max(secs, 0.001))}" +
+                         $" | {mode} | buffer {Format.Size(buffer)}" + (s.Uncached.Length > 0 ? $" | uncached {s.Uncached}" : "") +
+                         $" | {Side("read", len, read, secs)}, {Side("write", len, write, secs)}");
+    }
+
     /// <summary>Sequential writer; with unbuffered output the last partial sector is written afterwards through the cache</summary>
     private sealed class Writer
     {
@@ -240,9 +281,18 @@ internal static class RamBufferedCopy
         private byte[]? _tail;
         private long _tailPos;
 
-        public Writer(SafeFileHandle h, bool noBuf) { _h = h; _noBuf = noBuf; }
+        private readonly Stats _stats;
+
+        public Writer(SafeFileHandle h, bool noBuf, Stats stats) { _h = h; _noBuf = noBuf; _stats = stats; }
 
         public void Write(Block b)
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            try { WriteCore(b); }
+            finally { _stats.WriteTicks += Stopwatch.GetTimestamp() - t0; } // only the writer thread adds here
+        }
+
+        private void WriteCore(Block b)
         {
             var data = b.Memory[..b.Length];
             if (_noBuf && b.Length % Align != 0)

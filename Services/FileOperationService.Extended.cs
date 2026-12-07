@@ -213,8 +213,9 @@ public sealed partial class FileOperationService
             Directory.CreateDirectory(dir);
         job.Phase = "Synchronizing...";
         var conflicts = new ConflictState();
+        int parallel = list.Count > 0 ? EffectiveParallelism(list[0].Src, list[0].Dst) : Parallelism;
         await Parallel.ForEachAsync(list.Where(f => f.Len < SmallFileLimit),
-            new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = ct },
+            new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = ct },
             async (f, t) => await CopyOneAsync(job, f.Src, f.Dst, f.Len, false, false, conflicts, resolver, t).ConfigureAwait(false))
             .ConfigureAwait(false);
         foreach (var f in list.Where(f => f.Len >= SmallFileLimit))

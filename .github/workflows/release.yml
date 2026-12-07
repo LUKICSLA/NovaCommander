@@ -6,7 +6,7 @@ name: Release
 
 on:
   push:
-    tags: [ "v*.*.*" ]
+    tags: [ "v*.*.*", "!v*-nightly*" ]   # nightly builds have their own workflow (nightly.yml)
   workflow_dispatch:
     inputs:
       version:

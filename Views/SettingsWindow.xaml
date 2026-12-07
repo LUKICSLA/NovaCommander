@@ -38,7 +38,13 @@
                         <ComboBox x:Name="AccentBox" Width="240" HorizontalAlignment="Left"/>
                         <CheckBox x:Name="HiddenCheck" Content="Show hidden and system files" Margin="0,16,0,0"/>
                         <CheckBox x:Name="VerifyCheck" Content="Verify copied files by default (re-read from disk and compare)" Margin="0,8,0,0"/>
+                        <CheckBox x:Name="NotifyCheck" Content="Notify me when an operation longer than 10 seconds finishes in the background" Margin="0,8,0,0"/>
                         <CheckBox x:Name="UpdatesCheck" Content="Check for updates automatically" Margin="0,8,0,0"/>
+                        <TextBlock Style="{StaticResource Label}" Text="Update channel" Margin="0,8,0,4"/>
+                        <ComboBox x:Name="ChannelBox" Width="420" HorizontalAlignment="Left">
+                            <ComboBoxItem Content="Stable - tested releases" Tag="stable"/>
+                            <ComboBoxItem Content="Nightly - automatic build of the latest changes, may contain bugs" Tag="nightly"/>
+                        </ComboBox>
                         <TextBlock Style="{StaticResource Label}" Text="Files processed at once (1-2 for hard drives, 8+ for fast SSDs)" Margin="0,16,0,4"/>
                         <TextBox x:Name="ParallelBox" Width="100" HorizontalAlignment="Left"/>
                         <CheckBox x:Name="RamBufferCheck" Margin="0,16,0,0"
@@ -49,6 +55,13 @@
                                  IsEnabled="{Binding IsChecked, ElementName=RamBufferCheck}"/>
                         <TextBlock Margin="0,4,0,0" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}"
                                    Text="The file is read into memory in large blocks and written from there. Reading and writing run at the same time; within one hard drive (also between two of its partitions) the buffer is filled first and then written, so the disk does not seek back and forth. The copy progress shows how full the buffer is. The copy cannot be faster than the slower of the two drives; it helps most within one hard drive. Moves within one drive stay instant renames."/>
+                        <CheckBox x:Name="LogCheck" Margin="0,16,0,0"
+                                  Content="Write a log (finished operations, copy speed of large files, errors)"/>
+                        <TextBlock Style="{StaticResource Label}" Text="Keep logs for (days)" Margin="0,8,0,4"/>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBox x:Name="LogDaysBox" Width="100" IsEnabled="{Binding IsChecked, ElementName=LogCheck}"/>
+                            <Button Content="Open log folder" Click="OnOpenLogFolder" Margin="8,0,0,0"/>
+                        </StackPanel>
                         <TextBlock Style="{StaticResource Label}" Text="Update source (GitHub repository or a URL / folder with releases.win.json)" Margin="0,16,0,4"/>
                         <TextBox x:Name="FeedBox"/>
                         <TextBlock x:Name="PortableText" Margin="0,16,0,0" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>

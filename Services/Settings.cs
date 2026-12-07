@@ -31,6 +31,11 @@ public sealed class Settings
     public bool RamBuffer { get; set; }
     /// <summary>Size of the RAM buffer in MB (capped at a quarter of the physical memory)</summary>
     public int RamBufferMb { get; set; } = 512;
+    /// <summary>Daily log of operations, large-file copy speed and errors (DataFolder\Logs)</summary>
+    public bool Logging { get; set; } = true;
+    public int LogKeepDays { get; set; } = 30;
+    /// <summary>Windows notification when an operation longer than 10 s finishes while the window is in the background</summary>
+    public bool NotifyWhenDone { get; set; } = true;
     public bool IndexEnabled { get; set; } = true;
     /// <summary>Indexed drives; empty = all fixed drives</summary>
     public List<string> IndexDrives { get; set; } = new();
@@ -60,6 +65,8 @@ public sealed class Settings
     [System.Text.Json.Serialization.JsonIgnore]
     public string EffectiveUpdateFeed => string.IsNullOrWhiteSpace(UpdateFeed) ? DefaultUpdateFeed : UpdateFeed;
     public bool AutoCheckUpdates { get; set; } = true;
+    /// <summary>"stable" = regular releases, "nightly" = automatic nightly builds</summary>
+    public string UpdateChannel { get; set; } = UpdateService.Stable;
 
     /// <summary>Path to svn.exe; empty = auto-detect</summary>
     public string SvnPath { get; set; } = "";

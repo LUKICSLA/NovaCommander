@@ -124,13 +124,19 @@ public sealed partial class FileOperationService
         }
 
         // --- Folders (parents before children) ---
+        // folders we create are empty, so their files need no "does the target exist" check (one call less per file)
         job.Phase = "Creating folders...";
+        var freshDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var d in dirs)
         {
             ct.ThrowIfCancellationRequested();
-            try { Directory.CreateDirectory(d); }
+            try
+            {
+                if (!Directory.Exists(d)) { Directory.CreateDirectory(d); freshDirs.Add(d); }
+            }
             catch (Exception ex) { job.AddError($"{d}: {ex.Message}"); }
         }
+        bool IsFresh(string dst) => freshDirs.Count > 0 && Path.GetDirectoryName(dst) is { } folderOfTarget && freshDirs.Contains(folderOfTarget);
 
         job.Phase = (move ? "Moving" : "Copying") + (verify ? " and verifying..." : "...");
 
@@ -138,16 +144,17 @@ public sealed partial class FileOperationService
         var small = files.Where(f => f.Len < SmallFileLimit).ToList();
         var large = files.Where(f => f.Len >= SmallFileLimit).ToList();
 
+        int parallel = EffectiveParallelism(files.Count > 0 ? files[0].Src : null, destDir);
         await Parallel.ForEachAsync(small,
-            new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = ct },
-            async (f, token) => await CopyOneAsync(job, f.Src, f.Dst, f.Len, move, false, conflicts, resolver, token, verify).ConfigureAwait(false))
+            new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = ct },
+            async (f, token) => await CopyOneAsync(job, f.Src, f.Dst, f.Len, move, false, conflicts, resolver, token, verify, IsFresh(f.Dst)).ConfigureAwait(false))
             .ConfigureAwait(false);
 
         // --- Large files sequentially (a sequential stream is fastest for the disk) ---
         foreach (var f in large)
         {
             ct.ThrowIfCancellationRequested();
-            await CopyOneAsync(job, f.Src, f.Dst, f.Len, move, true, conflicts, resolver, ct, verify).ConfigureAwait(false);
+            await CopyOneAsync(job, f.Src, f.Dst, f.Len, move, true, conflicts, resolver, ct, verify, IsFresh(f.Dst)).ConfigureAwait(false);
         }
 
         // --- After a move, remove empty source folders (deepest first) ---
@@ -167,7 +174,7 @@ public sealed partial class FileOperationService
     }
 
     internal static async Task CopyOneAsync(FileJob job, string src, string dst, long len, bool move, bool withProgress,
-        ConflictState conflicts, ConflictResolver resolver, CancellationToken ct, bool verify = false)
+        ConflictState conflicts, ConflictResolver resolver, CancellationToken ct, bool verify = false, bool targetKnownAbsent = false)
     {
         long weight = verify ? 2 : 1; // verification reads the file once more
         long accounted = 0;
@@ -175,7 +182,7 @@ public sealed partial class FileOperationService
         try
         {
             await job.PausePointAsync(ct).ConfigureAwait(false);
-            if (File.Exists(dst))
+            if (!targetKnownAbsent && File.Exists(dst))
             {
                 var choice = await ResolveAsync(conflicts, resolver, src, dst).ConfigureAwait(false);
                 if (choice == ConflictChoice.Cancel) { job.Cts.Cancel(); throw new OperationCanceledException(); }
@@ -192,16 +199,9 @@ public sealed partial class FileOperationService
             if (withProgress && ramBytes > 0 && len >= SmallFileLimit)
             {
                 long copied = 0;
-                try
-                {
-                    await RamBufferedCopy.CopyAsync(job, src, dst, len, ramBytes, PhysicalDisk.SameHardDisk(src, dst), len >= NoBufferLimit,
-                        n => { Interlocked.Add(ref copied, n); Account(n); }, ct).ConfigureAwait(false);
-                }
-                catch
-                {
-                    TryDelete(dst); // no half-written files
-                    throw;
-                }
+                // deletes a half-written target itself, but keeps the existing one when the source cannot be opened
+                await RamBufferedCopy.CopyAsync(job, src, dst, len, ramBytes, PhysicalDisk.SameHardDisk(src, dst), len >= NoBufferLimit,
+                    n => { Interlocked.Add(ref copied, n); Account(n); }, ct).ConfigureAwait(false);
                 Account(len - Interlocked.Read(ref copied));
             }
             else
@@ -222,6 +222,7 @@ public sealed partial class FileOperationService
                 }
 
                 uint flags = len >= NoBufferLimit ? Win32.COPY_FILE_NO_BUFFERING : 0;
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     Win32.CopyFile(src, dst, cb, flags);
@@ -233,6 +234,12 @@ public sealed partial class FileOperationService
                 }
                 GC.KeepAlive(cb);
                 Account(len - reported);
+                if (withProgress) // large files only: speed to compare with the RAM buffer
+                {
+                    double secs = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalSeconds; // includes time paused
+                    Log.Info("Copy", $"CopyFileEx {Format.Size(len)} {src} -> {dst} | {secs:0.0} s, {Format.Speed(len / Math.Max(secs, 0.001))}" +
+                                     (flags != 0 ? " | uncached" : ""));
+                }
             }
 
             if (verify)
@@ -358,6 +365,23 @@ public sealed partial class FileOperationService
     }
 
     // ======================================================================= helpers
+    /// <summary>
+    /// Small files at once, adapted to the drives: one hard drive seeks between files, so it gets 1 (same disk)
+    /// or at most 2 (one side is a hard drive); SSDs and network drives use the setting.
+    /// </summary>
+    internal int EffectiveParallelism(string? src, string dst)
+    {
+        int par = Parallelism;
+        if (src is null) return par;
+        var a = PhysicalDisk.Of(src);
+        var b = PhysicalDisk.Of(dst);
+        int result = PhysicalDisk.SameHardDisk(src, dst) ? 1
+            : a?.SeekPenalty == true || b?.SeekPenalty == true ? Math.Min(par, 2)
+            : par;
+        if (result != par) Log.Info("Copy", $"{result} file(s) at once instead of {par} (hard drive: {src} -> {dst})");
+        return result;
+    }
+
     private static bool SameVolume(string a, string b) =>
         string.Equals(Path.GetPathRoot(Path.GetFullPath(a)), Path.GetPathRoot(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase);
 

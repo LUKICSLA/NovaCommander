@@ -46,9 +46,13 @@ public partial class SettingsWindow : ToolWindow
         HiddenCheck.IsChecked = _s.ShowHidden;
         VerifyCheck.IsChecked = _s.VerifyCopy;
         UpdatesCheck.IsChecked = _s.AutoCheckUpdates;
+        NotifyCheck.IsChecked = _s.NotifyWhenDone;
+        ChannelBox.SelectedIndex = string.Equals(_s.UpdateChannel, UpdateService.Nightly, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         ParallelBox.Text = _s.Parallelism.ToString(CultureInfo.InvariantCulture);
         RamBufferCheck.IsChecked = _s.RamBuffer;
         RamBufferBox.Text = _s.RamBufferMb.ToString(CultureInfo.InvariantCulture);
+        LogCheck.IsChecked = _s.Logging;
+        LogDaysBox.Text = _s.LogKeepDays.ToString(CultureInfo.InvariantCulture);
         FeedBox.Text = _s.UpdateFeed;
         PortableText.Text = Settings.IsPortable
             ? $"Portable mode: settings and the index are stored in {Settings.DataFolder}"
@@ -203,6 +207,7 @@ public partial class SettingsWindow : ToolWindow
     {
         if (!int.TryParse(ParallelBox.Text.Trim(), out int par) || par is < 1 or > 32) { ErrorText.Text = "⚠ Files processed at once: 1-32"; return; }
         if (!int.TryParse(RamBufferBox.Text.Trim(), out int ramMb) || ramMb is < 64 or > 16384) { ErrorText.Text = "⚠ RAM buffer: 64-16384 MB"; return; }
+        if (!int.TryParse(LogDaysBox.Text.Trim(), out int logDays) || logDays is < 1 or > 3650) { ErrorText.Text = "⚠ Keep logs: 1-3650 days"; return; }
         if (!double.TryParse(CheckHoursBox.Text.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double hours) || hours < 0)
         { ErrorText.Text = "⚠ Index check: enter hours (0 = always)"; return; }
 
@@ -211,9 +216,13 @@ public partial class SettingsWindow : ToolWindow
         _s.ShowHidden = HiddenCheck.IsChecked == true;
         _s.VerifyCopy = VerifyCheck.IsChecked == true;
         _s.AutoCheckUpdates = UpdatesCheck.IsChecked == true;
+        _s.NotifyWhenDone = NotifyCheck.IsChecked == true;
+        _s.UpdateChannel = (ChannelBox.SelectedItem as ComboBoxItem)?.Tag as string ?? UpdateService.Stable;
         _s.Parallelism = par;
         _s.RamBuffer = RamBufferCheck.IsChecked == true;
         _s.RamBufferMb = ramMb;
+        _s.Logging = LogCheck.IsChecked == true;
+        _s.LogKeepDays = logDays;
         _s.UpdateFeed = FeedBox.Text.Trim();
 
         _s.IndexEnabled = IndexCheck.IsChecked == true;
@@ -234,4 +243,14 @@ public partial class SettingsWindow : ToolWindow
     }
 
     private void OnCancel(object sender, RoutedEventArgs e) => Close();
+
+    private void OnOpenLogFolder(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(Log.Folder);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{Log.Folder}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex) { ErrorText.Text = "⚠ " + ex.Message; }
+    }
 }

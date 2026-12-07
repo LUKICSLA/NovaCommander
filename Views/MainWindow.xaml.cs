@@ -37,6 +37,21 @@ public partial class MainWindow : Window, IDialogService
         _vm.FocusRequested += () => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ActiveView.FocusList());
         _vm.QuickViewChanged += OnQuickViewChanged;
         _vm.SearchFocusRequested += () => ActiveView.FocusSearch();
+
+        // progress on the taskbar button
+        TaskbarItemInfo = new System.Windows.Shell.TaskbarItemInfo();
+        _vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MainViewModel.TaskbarState)) TaskbarItemInfo.ProgressState = _vm.TaskbarState;
+            else if (e.PropertyName == nameof(MainViewModel.TaskbarProgress)) TaskbarItemInfo.ProgressValue = _vm.TaskbarProgress;
+        };
+        // notification when a long operation finishes while the window is in the background
+        _vm.NotifyRequested += (title, text, warning) =>
+        {
+            if (IsActive && WindowState != WindowState.Minimized) return;
+            TrayNotifier.Show(new WindowInteropHelper(this).Handle, title, text, warning);
+        };
+        Closed += (_, _) => TrayNotifier.Remove();
         _vm.CommandLineFocusRequested += () =>
         {
             CommandBox.Focus();
@@ -56,6 +71,13 @@ public partial class MainWindow : Window, IDialogService
     {
         if (msg == Win32.WM_DEVICECHANGE && (wParam == 0x8000 || wParam == 0x8004)) _vm.RefreshDrives();
         if (ShellContextMenu.HandleMessage(msg, wParam, lParam, out var result)) { handled = true; return result; }
+        if (TrayNotifier.IsClickMessage(msg, lParam))
+        {
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+            TrayNotifier.Remove();
+            handled = true;
+        }
         return IntPtr.Zero;
     }
 

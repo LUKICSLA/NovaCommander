@@ -75,7 +75,7 @@ public sealed class MainViewModel : ObservableObject
             foreach (var kv in settings.FolderVisits) v.TryAdd(kv.Key, kv.Value);
             settings.FolderVisits = v;
         }
-        Updates = new UpdateService(settings.EffectiveUpdateFeed);
+        Updates = new UpdateService(settings.EffectiveUpdateFeed, settings.UpdateChannel);
         if (settings.IndexEnabled) StartIndex();
         ThemeManager.ApplyAccent(settings.Accent);
 
@@ -90,6 +90,7 @@ public sealed class MainViewModel : ObservableObject
         _jobTimer.Tick += (_, _) =>
         {
             foreach (var j in Jobs) j.Tick();
+            UpdateTaskbar();
             if (Jobs.All(j => j.IsDone)) _jobTimer.Stop();
         };
         Jobs.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasJobs));
@@ -222,6 +223,8 @@ public sealed class MainViewModel : ObservableObject
         CheckUpdatesCommand = A(() => CheckUpdatesAsync(manual: true));
         UpdateNowCommand = A(UpdateNowAsync);
         AboutCommand = C(ShowAbout);
+        OpenLogCommand = C(OpenLog);
+        ShowLogFolderCommand = C(() => { Directory.CreateDirectory(Log.Folder); _ = Active.NavigateAsync(Log.Folder); });
 
         SettingsCommand = C(() => { if (Dialogs.ShowSettings()) ApplySettings(); });
         CustomToolsCommand = C(ShowCustomTools);
@@ -330,9 +333,17 @@ public sealed class MainViewModel : ObservableObject
         ShowHidden = Settings.ShowHidden;
         _ops.Parallelism = Math.Clamp(Settings.Parallelism, 1, 32);
         FileOperationService.RamBufferBytes = Settings.RamBuffer ? RamBufferedCopy.EffectiveBytes(Settings.RamBufferMb) : 0;
+        Log.Enabled = Settings.Logging;
+        Log.KeepDays = Settings.LogKeepDays;
         SvnService.Reset(Settings.SvnPath);
         SevenZip.Reset(Settings.SevenZipPath);
-        if (Settings.EffectiveUpdateFeed != Updates.Feed) Updates = new UpdateService(Settings.EffectiveUpdateFeed);
+        bool channelChanged = !string.Equals(Settings.UpdateChannel, Updates.Channel, StringComparison.OrdinalIgnoreCase);
+        if (Settings.EffectiveUpdateFeed != Updates.Feed || channelChanged)
+        {
+            Updates = new UpdateService(Settings.EffectiveUpdateFeed, Settings.UpdateChannel);
+            UpdateVersion = null;
+            if (channelChanged && Updates.IsInstalled) _ = CheckUpdatesAsync(manual: true); // offer the other channel's version right away
+        }
         if (IndexConfig() != _indexConfig)
         {
             if (Settings.IndexEnabled) StartIndex();
@@ -465,6 +476,27 @@ public sealed class MainViewModel : ObservableObject
     public ICommand CheckUpdatesCommand { get; }
     public ICommand UpdateNowCommand { get; }
     public ICommand AboutCommand { get; }
+    public ICommand OpenLogCommand { get; }
+    public ICommand ShowLogFolderCommand { get; }
+
+    /// <summary>Opens today's log in the program associated with .log files (Notepad by default)</summary>
+    private void OpenLog()
+    {
+        string? file = Log.CurrentFile;
+        if (file is null || !File.Exists(file))
+        {
+            file = Directory.Exists(Log.Folder)
+                ? new DirectoryInfo(Log.Folder).EnumerateFiles("nova-*.log").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault()?.FullName
+                : null;
+        }
+        if (file is null)
+        {
+            Dialogs.Info("No log yet", Settings.Logging ? "Nothing has been logged yet." : "Logging is turned off in Settings → General.");
+            return;
+        }
+        try { Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); }
+        catch { try { Process.Start(new ProcessStartInfo("notepad.exe", $"\"{file}\"") { UseShellExecute = true }); } catch { } }
+    }
 
     public UpdateService Updates { get; private set; }
 
@@ -604,6 +636,8 @@ public sealed class MainViewModel : ObservableObject
         new("View", "Custom tools", "\uE756", "Alt+X", CustomToolsCommand),
         new("Help", "Check for updates", "\uE895", "", CheckUpdatesCommand),
         new("Help", "About", "\uE946", "", AboutCommand),
+        new("Help", "Open log", "\uE9F9", "", OpenLogCommand),
+        new("Help", "Show log folder in panel", "\uE8B7", "", ShowLogFolderCommand),
     };
 
     // ===================================================================== Panels and tabs
@@ -712,6 +746,7 @@ public sealed class MainViewModel : ObservableObject
         RefreshDrives();
         await Task.WhenAll(RestoreTabs(LeftSide, Settings.LeftTabs, Settings.LeftTab, Settings.LeftPath),
                            RestoreTabs(RightSide, Settings.RightTabs, Settings.RightTab, Settings.RightPath));
+        Log.Info("Startup", $"panels ready {Log.SinceStart} ms after process start");
         if (Settings.AutoCheckUpdates && Updates.IsInstalled)
         {
             await Task.Delay(4000);
@@ -829,8 +864,44 @@ public sealed class MainViewModel : ObservableObject
         try { await start(); }
         finally { _queue.Release(); FileIndex.Instance.EndBulk(); }
         job.Tick();
+        UpdateTaskbar();
+        NotifyDone(job);
         if (job.HasErrors) ShowErrors(job);
         else _ = RemoveLaterAsync(job);
+    }
+
+    // ===================================================================== taskbar progress + notification
+    private System.Windows.Shell.TaskbarItemProgressState _taskbarState;
+    private double _taskbarProgress;
+    /// <summary>State of the progress bar on the taskbar button (green / yellow = paused / red = errors)</summary>
+    public System.Windows.Shell.TaskbarItemProgressState TaskbarState { get => _taskbarState; private set => Set(ref _taskbarState, value); }
+    public double TaskbarProgress { get => _taskbarProgress; private set => Set(ref _taskbarProgress, value); }
+
+    /// <summary>Title, text, warning - MainWindow shows it when it is not the active window</summary>
+    public event Action<string, string, bool>? NotifyRequested;
+
+    private void UpdateTaskbar()
+    {
+        var running = Jobs.Where(j => !j.IsDone).ToList();
+        if (running.Count == 0) { TaskbarState = System.Windows.Shell.TaskbarItemProgressState.None; TaskbarProgress = 0; return; }
+        long done = 0, total = 0;
+        foreach (var j in running)
+        {
+            done += Math.Min(Interlocked.Read(ref j.BytesDone), Interlocked.Read(ref j.TotalBytes));
+            total += Interlocked.Read(ref j.TotalBytes);
+        }
+        TaskbarProgress = total > 0 ? Math.Clamp((double)done / total, 0, 1) : 0;
+        TaskbarState = running.Any(j => j.HasErrors) ? System.Windows.Shell.TaskbarItemProgressState.Error
+            : running.All(j => j.IsPaused) ? System.Windows.Shell.TaskbarItemProgressState.Paused
+            : total > 0 ? System.Windows.Shell.TaskbarItemProgressState.Normal
+            : System.Windows.Shell.TaskbarItemProgressState.Indeterminate;
+    }
+
+    private void NotifyDone(FileJob job)
+    {
+        if (!Settings.NotifyWhenDone || job.Elapsed < TimeSpan.FromSeconds(10)) return;
+        string text = job.Status + (job.Detail.Length > 0 ? " • " + job.Detail : "");
+        NotifyRequested?.Invoke(job.Title, text, job.HasErrors);
     }
 
     public async Task RunJobAsync(FileJob job, Task work)
@@ -841,6 +912,8 @@ public sealed class MainViewModel : ObservableObject
         try { await work; }
         finally { FileIndex.Instance.EndBulk(); }
         job.Tick();
+        UpdateTaskbar();
+        NotifyDone(job);
         if (job.HasErrors) ShowErrors(job);
         else _ = RemoveLaterAsync(job);
     }
@@ -2712,7 +2785,7 @@ public sealed class MainViewModel : ObservableObject
             if (string.IsNullOrWhiteSpace(feed)) return;
             Settings.UpdateFeed = feed.Trim();
             Settings.Save();
-            Updates = new UpdateService(Settings.EffectiveUpdateFeed);
+            Updates = new UpdateService(Settings.EffectiveUpdateFeed, Settings.UpdateChannel);
         }
         if (!Updates.IsInstalled)
         {
@@ -2723,7 +2796,7 @@ public sealed class MainViewModel : ObservableObject
         {
             var v = await Updates.CheckAsync();
             UpdateVersion = v;
-            if (manual && v is null) Dialogs.Info("Updates", $"You have the latest version ({Updates.CurrentVersion}).");
+            if (manual && v is null) Dialogs.Info("Updates", $"You have the latest {Updates.Channel} version ({Updates.CurrentVersion}).");
             else if (manual) await UpdateNowAsync();
         }
         catch (Exception ex)
@@ -2735,7 +2808,11 @@ public sealed class MainViewModel : ObservableObject
     private async Task UpdateNowAsync()
     {
         if (UpdateVersion is null) return;
-        if (Dialogs.Ask("New version available", $"Version {UpdateVersion} is available (you have {Updates.CurrentVersion}).\nDownload and install it?", 0, 1, "Update", "Later") != 0) return;
+        string question = Updates.PendingIsDowngrade
+            ? $"The {Updates.Channel} channel has version {UpdateVersion}, which is older than yours ({Updates.CurrentVersion}).\nSwitch to it?"
+            : $"Version {UpdateVersion} is available (you have {Updates.CurrentVersion}).\nDownload and install it?";
+        if (Dialogs.Ask(Updates.PendingIsDowngrade ? "Switch update channel" : "New version available", question, 0, 1,
+                Updates.PendingIsDowngrade ? "Switch" : "Update", "Later") != 0) return;
         var job = new FileJob(JobKind.Copy, $"Downloading Nova Commander {UpdateVersion}") { Phase = "Downloading..." };
         job.TotalBytes = 100;
         Jobs.Add(job);
@@ -2760,7 +2837,7 @@ public sealed class MainViewModel : ObservableObject
         Dialogs.Info("Nova Commander",
             $"Version {Updates.CurrentVersion}\n\n" +
             $"Updates: {(Updates.IsInstalled ? "enabled" : "unavailable (not installed with Setup)")}" +
-            (Updates.IsConfigured ? $"\nSource: {Updates.Feed}" : "") +
+            (Updates.IsConfigured ? $"\nSource: {Updates.Feed}  •  channel: {Updates.Channel}" : "") +
             $"\nSVN client: {SvnService.Exe ?? "not found"}" +
             $"\n.NET {Environment.Version}  •  {Environment.ProcessorCount} cores  •  parallel operations: {_ops.Parallelism}");
     }

@@ -284,6 +284,8 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
         bool hidden = _showHidden();
         var comparer = new FileItemComparer(SortColumn, SortAscending);
 
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        long readMs = 0, prepMs = 0;
         var task = Task.Run(async () =>
         {
             List<FileItem> list;
@@ -291,11 +293,13 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
             if (vfs is null)
             {
                 list = DirectoryReader.Read(path, hidden, cts.Token);
+                readMs = clock.ElapsedMilliseconds;
                 parent = Directory.GetParent(path)?.FullName;
             }
             else
             {
                 list = await vfs.ListAsync(path, hidden, cts.Token).ConfigureAwait(false);
+                readMs = clock.ElapsedMilliseconds;
                 parent = vfs.GetParent(path) ?? (vfs is ArchiveVfs av ? Path.GetDirectoryName(av.Root) : null);
             }
             if (parent is not null) list.Add(FileItem.Parent(parent));
@@ -307,6 +311,7 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
                 if (vfs is null && LabelStore.Count > 0 && !it.IsParent) it.Label = LabelStore.Get(it.FullPath);
                 IconCache.Assign(it, cts.Token);
             }
+            prepMs = clock.ElapsedMilliseconds - readMs;
             return list;
         }, cts.Token);
 
@@ -358,6 +363,10 @@ public sealed class PanelViewModel : ObservableObject, IDisposable
             _ = UpdateFreeSpaceAsync(path);
             OnPropertyChanged(nameof(TabTitle));
             FocusItemRequested?.Invoke(SelectedItem);
+            long totalMs = clock.ElapsedMilliseconds;
+            if (totalMs >= 300) // slow folders only: where the time went, to know what to optimize
+                Log.Info("Folder", $"{path} | {Format.Number(list.Count)} items | {totalMs} ms: read {readMs} ms, sort + icons {prepMs} ms, " +
+                                   $"display {Math.Max(0, totalMs - readMs - prepMs)} ms{(vfs is null ? "" : " (remote/archive)")}");
             _ = RefreshSvnAsync(path, list);
         }
         catch (OperationCanceledException) { }
