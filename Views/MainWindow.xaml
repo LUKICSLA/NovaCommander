@@ -132,6 +132,8 @@
                         ToolTip="Terminal in the current folder (Ctrl+`)" WindowChrome.IsHitTestVisibleInChrome="True"/>
                 <Button Command="{Binding SettingsCommand}" Style="{StaticResource IconButton}" Content="&#xE713;"
                         ToolTip="Settings (Ctrl+,)" WindowChrome.IsHitTestVisibleInChrome="True"/>
+                <Button Command="{Binding HelpCommand}" Style="{StaticResource IconButton}" Content="&#xE897;"
+                        ToolTip="Help - opens the topic for what you are doing (F1)" WindowChrome.IsHitTestVisibleInChrome="True"/>
 
                 <Button Command="{Binding ToggleThemeCommand}" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Light / dark theme (Alt+T)"
                         Cursor="Hand" Focusable="False" Margin="8,0,0,0">
@@ -282,6 +284,7 @@
 
         <!-- ================================================= Function keys -->
         <UniformGrid Grid.Row="4" Rows="1" Margin="9,0,9,10">
+            <Button Style="{StaticResource FKeyButton}" Tag="F1" Content="Help" Command="{Binding HelpCommand}"/>
             <Button Style="{StaticResource FKeyButton}" Tag="F2" Content="Rename" Command="{Binding RenameCommand}"/>
             <Button Style="{StaticResource FKeyButton}" Tag="F3" Content="View" Command="{Binding ViewCommand}"/>
             <Button Style="{StaticResource FKeyButton}" Tag="F4" Content="Edit" Command="{Binding EditCommand}"/>

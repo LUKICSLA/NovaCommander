@@ -20,6 +20,7 @@
 - **Everything in one place.** Archives, FTP/SFTP servers, checksums, folder sync, file comparison, multi-rename, Git and Subversion are built in.
 - **Smart helpers.** Collect files from many folders on a shelf, tidy up a messy Downloads folder with one command, open saved searches like folders and find duplicates in seconds.
 - **Keyboard first, mouse friendly.** Every action has a shortcut, and the command palette (`Ctrl+Shift+P`) finds any feature by name.
+- **Help built in.** `F1` opens a searchable user guide at the topic for the window or panel you are in.
 - **Looks good.** A clean, modern interface with gradient accents and a dark or light theme (`Alt+T`).
 - **Updates itself.** New versions are delivered automatically, including small delta updates – choose the tested *Stable* channel or the automatic *Nightly* builds.
 
@@ -45,6 +46,7 @@ When a new version is available, an **Update** button appears in the title bar. 
 | Create a folder | `F7` |
 | Delete to the Recycle Bin | `F8` or `Del` |
 | Find any command | `Ctrl+Shift+P` (command palette) or `F9` (menu) |
+| Open the built-in user guide | `F1` (opens the topic for what you are doing) |
 
 Tip: the command line below the panels runs commands in the current folder, and `cd <path>` changes the active panel's folder.
 
@@ -182,6 +184,7 @@ Tip: the command line below the panels runs commands in the current folder, and 
 
 | Key | Action | Key | Action |
 |---|---|---|---|
+| `F1` | help for what you are doing | `Ctrl+Shift+E` | instant search window |
 | `Tab` | switch panel | `Ctrl+T` / `Ctrl+W` | new / close tab |
 | `Enter` | open (also archives) | `Ctrl+Tab` | next tab |
 | `Backspace` | go up one level | `Ctrl+D` | favorite folders |
@@ -215,7 +218,7 @@ Tip: the command line below the panels runs commands in the current folder, and 
 | `Shift+F10` | Windows context menu | `Alt+X` | custom tools |
 | `Ctrl+,` | settings | `Ctrl+Alt+R` | find and replace in files |
 | `Ctrl+1` ... `Ctrl+7` / `Ctrl+0` | color label / remove | `Ctrl+Shift+0` | labeled files |
-| `Ctrl+Shift+E` | instant search window | `Esc` | leave panel search |
+| `Esc` | leave panel search | | |
 | `Alt+S` | add to shelf | `Alt+Shift+S` | show shelf |
 | `Ctrl+Alt+T` | tidy up this folder | `Ctrl+Alt+F` | smart folders |
 | `Ctrl+Alt+G` | Git: changed files | `Ctrl+Alt+D` | compare with BASE / last commit |

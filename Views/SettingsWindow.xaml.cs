@@ -23,7 +23,7 @@ public sealed class KeyRow : INotifyPropertyChanged
 }
 
 /// <summary>Settings: general, file index, external programs, keyboard shortcuts, custom tools</summary>
-public partial class SettingsWindow : ToolWindow
+public partial class SettingsWindow : ToolWindow, Help.IHelpContext
 {
     private readonly MainViewModel _vm;
     private readonly Settings _s;
@@ -108,6 +108,11 @@ public partial class SettingsWindow : ToolWindow
 
         Sections.SelectedIndex = section switch { "index" => 1, "programs" => 2, "keys" => 3, "tools" => 4, _ => 0 };
     }
+
+    /// <summary>F1: the Settings help topic at the open section</summary>
+    public string HelpTarget => Sections.SelectedItem is ListBoxItem { Content: string name }
+        ? "settings#" + Help.HelpRenderer.Slug(name)
+        : "settings";
 
     private void OnSection(object sender, SelectionChangedEventArgs e)
     {

@@ -43,6 +43,8 @@ public interface IDialogService
     void ShowSvnLog(string target);
     /// <summary>Release notes of the running version ("What's new")</summary>
     void ShowReleaseNotes();
+    /// <summary>Built-in user guide at "topic" or "topic#heading"; null = the topic for what is on screen</summary>
+    void ShowHelp(string? target = null);
 }
 
 public sealed class MainViewModel : ObservableObject
@@ -238,6 +240,7 @@ public sealed class MainViewModel : ObservableObject
         UpdateNowCommand = A(UpdateNowAsync);
         AboutCommand = C(ShowAbout);
         WhatsNewCommand = C(() => Dialogs.ShowReleaseNotes());
+        HelpCommand = C(() => Dialogs.ShowHelp());
         OpenLogCommand = C(OpenLog);
         ShowLogFolderCommand = C(() => { Directory.CreateDirectory(Log.Folder); _ = Active.NavigateAsync(Log.Folder); });
 
@@ -504,6 +507,7 @@ public sealed class MainViewModel : ObservableObject
     public ICommand UpdateNowCommand { get; }
     public ICommand AboutCommand { get; }
     public ICommand WhatsNewCommand { get; }
+    public ICommand HelpCommand { get; }
     public ICommand OpenLogCommand { get; }
     public ICommand ShowLogFolderCommand { get; }
 
@@ -671,6 +675,7 @@ public sealed class MainViewModel : ObservableObject
         new("View", "Command palette", "\uE721", "Ctrl+Shift+P", PaletteCommand),
 
         new("View", "Custom tools", "\uE756", "Alt+X", CustomToolsCommand),
+        new("Help", "User guide", "\uE897", "F1", HelpCommand),
         new("Help", "Check for updates", "\uE895", "", CheckUpdatesCommand),
         new("Help", "What's new", "\uE70B", "", WhatsNewCommand),
         new("Help", "About", "\uE946", "", AboutCommand),

@@ -9,6 +9,7 @@ using NovaCommander.Native;
 using NovaCommander.Services;
 using NovaCommander.Services.Vfs;
 using NovaCommander.ViewModels;
+using NovaCommander.Views.Help;
 
 namespace NovaCommander.Views;
 
@@ -53,6 +54,8 @@ public partial class MainWindow : Window, IDialogService
             TrayNotifier.Show(new WindowInteropHelper(this).Handle, title, text, warning);
         };
         Closed += (_, _) => TrayNotifier.Remove();
+        Closed += (_, _) => HelpWindow.CloseIfOpen();
+        HelpWindow.RegisterF1();
         _vm.CommandLineFocusRequested += () =>
         {
             CommandBox.Focus();
@@ -88,6 +91,24 @@ public partial class MainWindow : Window, IDialogService
                 "This copy has none - e.g. it runs from Visual Studio." + (github ? "\n\nOpen the releases on GitHub?" : ""),
                 0, github ? 1 : 0, github ? new[] { "Open GitHub", "Close" } : new[] { "Close" }) == 0 && github)
             WhatsNewWindow.OpenUrl(feed + "/releases");
+    }
+
+    /// <summary>F1 / Help -> User guide: the help topic for what is on screen, or the given "topic#heading"</summary>
+    public void ShowHelp(string? target = null) => HelpWindow.Open(this, target ?? CurrentHelpTopic());
+
+    /// <summary>The help topic that fits the focused control and the active panel</summary>
+    private string CurrentHelpTopic()
+    {
+        var p = _vm.Active;
+        if (Keyboard.FocusedElement == CommandBox) return "command-line";
+        if (Keyboard.FocusedElement is TextBox { Name: "SearchBox" } || p.IsSearchMode) return "search#search-in-the-panel";
+        if (Keyboard.FocusedElement is TextBox { Name: "PathBox" }) return "panels#path-box-and-tab-completion";
+        if (Keyboard.FocusedElement is TextBox { Name: "FilterBox" }) return "panels#quick-filter-and-jump-to-a-file";
+        if (p.Vfs is ArchiveVfs) return "archives";
+        if (p.Vfs is RemoteVfsBase) return "network";
+        if (p.IsGit) return "git";
+        if (p.IsSvn) return "svn";
+        return "welcome";
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -160,6 +181,7 @@ public partial class MainWindow : Window, IDialogService
             case Key.Tab when none || shift:
                 Run(() => { _vm.SetActive(_vm.Inactive); ActiveView.FocusList(); });
                 return;
+            case Key.F1 when none: Run(() => ShowHelp()); return;
             case Key.T when ctrl: Cmd(_vm.NewTabCommand); return;
             case Key.W when ctrl: Cmd(_vm.CloseTabCommand); return;
             case Key.F2 when none: Cmd(_vm.RenameCommand); return;
