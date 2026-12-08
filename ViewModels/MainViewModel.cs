@@ -20,6 +20,8 @@ public interface IDialogService
     (string Text, int Choice, bool Check)? PromptEx(string title, string message, string? initial, string[]? choices, int choice,
         string? checkText, bool check, string okText);
     void QuickView(string path);
+    /// <summary>Built-in editor; completes when it closes (true = saved). Null = not a text file the editor can open</summary>
+    Task<bool>? EditFile(string path);
     void ShowChecksums(IReadOnlyList<(string Path, string Relative)> files, string baseDir, string suggestedName);
     void ShowVerify(string checksumFile);
     void ShowSearch(string root);
@@ -70,6 +72,7 @@ public sealed class MainViewModel : ObservableObject
         FileOperationService.RamBufferBytes = settings.RamBuffer ? RamBufferedCopy.EffectiveBytes(settings.RamBufferMb) : 0;
         SvnService.Reset(settings.SvnPath);
         SevenZip.Reset(settings.SevenZipPath);
+        ArmaTools.Reset(settings.ArmaToolsPath);
         LabelStore.Load(Path.Combine(Settings.DataFolder, "labels.json"));
         Shelf = new ShelfStore(Path.Combine(Settings.DataFolder, "shelf.json"));
         if (!ReferenceEquals(settings.FolderVisits.Comparer, StringComparer.OrdinalIgnoreCase))
@@ -126,6 +129,9 @@ public sealed class MainViewModel : ObservableObject
         MoveToNewFolderCommand = A(MoveToNewFolderAsync);
         InstantSearchCommand = C(() => Dialogs.ShowInstantSearch(Active.IsLocal && !Active.IsVirtualList ? Active.CurrentPath : ""));
         LargestFilesCommand = C(LargestFiles);
+        PreviousVersionsCommand = A(PreviousVersionsAsync);
+        SnapshotSaveCommand = A(SnapshotSaveAsync);
+        SnapshotCompareCommand = A(SnapshotCompareAsync);
         PanelSearchCommand = C(() =>
         {
             if (!Active.IsLocal && !Active.IsVirtualList) SetActive(Inactive.IsLocal ? Inactive : Active);
@@ -195,6 +201,10 @@ public sealed class MainViewModel : ObservableObject
         PackCommand = A(PackAsync);
         UnpackCommand = A(UnpackAsync);
         DebinarizeCommand = A(DebinarizeAsync);
+        ArmaBinarizeCommand = A(ArmaBinarizeAsync);
+        ArmaImageCommand = A(ArmaConvertImagesAsync);
+        ArmaSignCommand = A(ArmaSignAsync);
+        ArmaCreateKeyCommand = A(ArmaCreateKeyAsync);
         OpenAsArchiveCommand = C(() => { if (Active.IsLocal && Active.SelectedItem is { IsDirectory: false } i) _ = Active.OpenArchiveAsync(i.FullPath, true); });
         SplitCommand = A(SplitAsync);
         CombineCommand = A(CombineAsync);
@@ -268,9 +278,12 @@ public sealed class MainViewModel : ObservableObject
     public static string CommandId(CommandInfo c) => c.Group + "/" + c.Name;
 
     /// <summary>Applies custom shortcuts and custom tools to the command list</summary>
+    /// <summary>Arma 3 features shown (palette, PBO packing); opening PBOs and previews work always</summary>
+    public bool ArmaEnabled => Settings.ArmaEnabled ?? ArmaTools.Available;
+
     public void RebuildCommands()
     {
-        DefaultCommands = BuildCommandList();
+        DefaultCommands = BuildCommandList().Where(c => ArmaEnabled || c.Group != "Arma").ToList();
         var list = new List<CommandInfo>();
         var map = new Dictionary<string, ICommand>(StringComparer.OrdinalIgnoreCase);
         foreach (var c in DefaultCommands)
@@ -342,6 +355,7 @@ public sealed class MainViewModel : ObservableObject
         Log.KeepDays = Settings.LogKeepDays;
         SvnService.Reset(Settings.SvnPath);
         SevenZip.Reset(Settings.SevenZipPath);
+        ArmaTools.Reset(Settings.ArmaToolsPath);
         bool channelChanged = !string.Equals(Settings.UpdateChannel, Updates.Channel, StringComparison.OrdinalIgnoreCase);
         if (Settings.EffectiveUpdateFeed != Updates.Feed || channelChanged)
         {
@@ -388,6 +402,9 @@ public sealed class MainViewModel : ObservableObject
     public ICommand PauseAllCommand { get; }
     public ICommand InstantSearchCommand { get; }
     public ICommand LargestFilesCommand { get; }
+    public ICommand PreviousVersionsCommand { get; }
+    public ICommand SnapshotSaveCommand { get; }
+    public ICommand SnapshotCompareCommand { get; }
     public ICommand PanelSearchCommand { get; }
 
     /// <summary>MainWindow moves focus to the search box of the active panel</summary>
@@ -452,6 +469,10 @@ public sealed class MainViewModel : ObservableObject
     public ICommand PackCommand { get; }
     public ICommand UnpackCommand { get; }
     public ICommand DebinarizeCommand { get; }
+    public ICommand ArmaBinarizeCommand { get; }
+    public ICommand ArmaImageCommand { get; }
+    public ICommand ArmaSignCommand { get; }
+    public ICommand ArmaCreateKeyCommand { get; }
     public ICommand OpenAsArchiveCommand { get; }
     public ICommand SplitCommand { get; }
     public ICommand CombineCommand { get; }
@@ -562,10 +583,15 @@ public sealed class MainViewModel : ObservableObject
         new("Checksums", "Create checksums", "\uE73E", "Ctrl+Shift+H", ChecksumCreateCommand),
         new("Checksums", "Verify checksums", "\uE9D5", "Ctrl+Shift+V", ChecksumVerifyCommand),
 
-        new("Archives", "Pack (ZIP / 7Z / TAR / PBO)", "\uF012", "Alt+F5", PackCommand),
+        new("Archives", "Pack (ZIP / TAR / TAR.GZ)", "\uF012", "Alt+F5", PackCommand),
         new("Archives", "Extract", "\uF012", "Alt+F9", UnpackCommand),
         new("Archives", "Open as archive", "\uF012", "Ctrl+PgDn", OpenAsArchiveCommand),
-        new("Archives", "Debinarize Arma config (config.bin -> config.cpp, .rvmat, .sqm)", "\uE943", "", DebinarizeCommand),
+
+        new("Arma", "Debinarize config (config.bin -> config.cpp, .rvmat, .sqm)", "\uE943", "", DebinarizeCommand),
+        new("Arma", "Binarize config with CfgConvert (config.cpp -> config.bin)", "\uE943", "", ArmaBinarizeCommand),
+        new("Arma", "Convert textures with ImageToPAA (PNG / TGA <-> PAA)", "\uEB9F", "", ArmaImageCommand),
+        new("Arma", "Sign PBOs (DSSignFile)", "\uEB95", "", ArmaSignCommand),
+        new("Arma", "Create signing key pair (DSCreateKey)", "\uE8D7", "", ArmaCreateKeyCommand),
 
         new("Tools", "Search all drives in the panel (file index)", "\uE721", "Ctrl+E", PanelSearchCommand),
         new("Tools", "Instant search window", "\uE721", "Ctrl+Shift+E", InstantSearchCommand),
@@ -576,6 +602,9 @@ public sealed class MainViewModel : ObservableObject
         new("Tools", "Duplicate files here (uses the file index)", "\uE8C8", "", DuplicatesCommand),
         new("Tools", "Tidy up this folder (sort files into subfolders)", "\uE8CB", "Ctrl+Alt+T", TidyCommand),
         new("Tools", "Smart folders (saved searches)", "\uE8B7", "Ctrl+Alt+F", SmartFoldersCommand),
+        new("Tools", "Previous versions of the file / this folder (shadow copies)", "\uE81C", "Alt+Shift+H", PreviousVersionsCommand),
+        new("Tools", "Folder snapshot: save the state of this folder", "\uE722", "", SnapshotSaveCommand),
+        new("Tools", "Folder snapshot: what changed since the snapshot", "\uE9D5", "", SnapshotCompareCommand),
         new("Tools", "Save current search as a smart folder", "\uE74E", "", SaveSmartFolderCommand),
         new("Shelf", "Add to shelf", "\uE7BF", "Alt+S", AddToShelfCommand),
         new("Shelf", "Show shelf", "\uE7BF", "Alt+Shift+S", ShowShelfCommand),
@@ -996,7 +1025,7 @@ public sealed class MainViewModel : ObservableObject
         IVfs? srcVfs = src.Vfs;
         if (dstVfs is { CanWrite: false })
         {
-            Dialogs.Info("Archive is read-only", "Writing into an open archive is not supported yet.\nUse Pack (Alt+F5) to create an archive.");
+            Dialogs.Info("Archive is read-only", $"{dstVfs.DisplayName} can't be changed.\n\nZIP, PBO and 7Z (with 7-Zip installed) archives are writable; RAR, TAR and password-protected archives are read-only.\nUse Pack (Alt+F5) to create a new archive.");
             return;
         }
         if (move && srcVfs is { CanWrite: false }) move = false;
@@ -1103,6 +1132,7 @@ public sealed class MainViewModel : ObservableObject
                     path = vfs.Combine(path, part);
                     await vfs.CreateDirectoryAsync(path, CancellationToken.None);
                 }
+                await vfs.CommitAsync(CancellationToken.None); // archives: save the change
                 await p.NavigateAsync(p.CurrentPath, parts[0], false);
                 return;
             }
@@ -1139,7 +1169,12 @@ public sealed class MainViewModel : ObservableObject
             if (p.Vfs is { } vfs)
             {
                 var parent = vfs.GetParent(item.FullPath)!;
-                await vfs.RenameAsync(item.FullPath, vfs.Combine(parent, newName), CancellationToken.None);
+                try
+                {
+                    await vfs.RenameAsync(item.FullPath, vfs.Combine(parent, newName), CancellationToken.None);
+                    await vfs.CommitAsync(CancellationToken.None); // archives: save the change
+                }
+                catch { vfs.DiscardChanges(); throw; }
                 if (!p.IsVirtualList) await p.NavigateAsync(p.CurrentPath, newName, false);
                 return;
             }
@@ -1242,11 +1277,23 @@ public sealed class MainViewModel : ObservableObject
         try
         {
             var before = File.GetLastWriteTimeUtc(path);
-            var proc = Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = false });
-            if (vfs is null || proc is null) return;
-            await proc.WaitForExitAsync();
+            string custom = Settings.EditorPath.Trim().Trim('"');
+            var builtIn = custom.Length == 0 ? Dialogs.EditFile(path) : null;
+            if (builtIn is not null) await builtIn; // waits until the editor window closes
+            else
+            {
+                // a custom editor, or Notepad for files the built-in editor doesn't open (binary, very large)
+                var psi = new ProcessStartInfo(custom.Length > 0 && File.Exists(custom) ? custom : "notepad.exe") { UseShellExecute = false };
+                psi.ArgumentList.Add(path);
+                var proc = Process.Start(psi);
+                if (vfs is null || proc is null) return;
+                await proc.WaitForExitAsync();
+            }
+            if (vfs is null) return;
             if (File.GetLastWriteTimeUtc(path) == before || !vfs.CanWrite) return;
-            if (Dialogs.Ask("File changed", $"Upload the edited \"{i.Name}\" back to {vfs.DisplayName}?", 0, 1, "Upload", "No") != 0) return;
+            bool archive = vfs is ArchiveVfs;
+            if (Dialogs.Ask("File changed", archive ? $"Save the edited \"{i.Name}\" back into {vfs.DisplayName}?" : $"Upload the edited \"{i.Name}\" back to {vfs.DisplayName}?",
+                    0, 1, archive ? "Save" : "Upload", "No") != 0) return;
             var job = new FileJob(JobKind.Copy, $"Uploading \"{i.Name}\"");
             await RunJobAsync(job, _ops.TransferAsync(job, LocalVfs.Instance, new[] { (path, false) }, vfs, vfs.GetParent(i.FullPath)!, false,
                 (_, _) => Task.FromResult(ConflictChoice.OverwriteAll)));
@@ -1511,6 +1558,107 @@ public sealed class MainViewModel : ObservableObject
         }).ToList();
         p.LoadVirtual($"Largest files: {root}", items);
         p.SortBy(SortColumn.Size, ascending: false);
+    }
+
+    // ===================================================================== Previous versions, folder snapshots
+    /// <summary>Versions of the selected file (or of the current folder on "..") from Windows shadow copies</summary>
+    private async Task PreviousVersionsAsync()
+    {
+        var p = Active;
+        if (!RequireLocal(p)) return;
+        var item = p.SelectedItem;
+        string target = item is null || item.IsParent ? p.CurrentPath : item.FullPath;
+        if (string.IsNullOrEmpty(target)) return;
+        if (PreviousVersions.IsShadowPath(target)) { p.Notice = "This already is a previous version"; return; }
+        p.Notice = "Looking for previous versions...";
+        List<PreviousVersions.Version> versions;
+        try { versions = await Task.Run(() => PreviousVersions.Find(target, CancellationToken.None)); }
+        catch (Exception ex) { p.Notice = ""; Dialogs.Info("Previous versions", ex.Message); return; }
+        string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(target));
+        if (name.Length == 0) name = target;
+        if (versions.Count == 0)
+        {
+            p.Notice = "";
+            Dialogs.Info("Previous versions", $"No other versions of \"{name}\" were found.\n\n" +
+                "Windows keeps them in shadow copies, made by System Restore points (System Protection must be on for the drive) and by some backup tools. " +
+                "Only versions that differ from the current file are listed.\n\nTip: on \"..\" this command shows older versions of the whole folder - also of files deleted since.");
+            return;
+        }
+        var items = versions.Select(v =>
+        {
+            var it = new FileItem(name, v.Path, v.IsDirectory, v.Size, v.Modified, v.IsDirectory ? FileAttributes.Directory : FileAttributes.Normal);
+            string stem = !v.IsDirectory && it.Extension.Length > 0 ? name[..^(it.Extension.Length + 1)] : name;
+            it.DisplayName = $"{stem}  ·  shadow copy {v.Snapshot}";
+            return it;
+        }).ToList();
+        p.LoadVirtual($"Previous versions ({items.Count}): {target}", items);
+        p.SortBy(SortColumn.Date, ascending: false);
+        p.Notice = versions[0].IsDirectory
+            ? "Enter opens the folder as it was - copy what you need back with F5"
+            : "F5 copies a version to the other panel, F3 views it, select it with the current file and compare (Ctrl+Shift+D)";
+    }
+
+    private async Task SnapshotSaveAsync()
+    {
+        var p = Active;
+        if (!RequireLocal(p) || p.IsVirtualList || string.IsNullOrEmpty(p.CurrentPath)) return;
+        string root = p.CurrentPath;
+        if (FolderSnapshot.TakenAt(root) is { } when &&
+            Dialogs.Ask("Folder snapshot", $"Replace the snapshot of this folder from {Format.Date(when)}?", 0, 1, "Replace", "Cancel") != 0) return;
+        p.Notice = "Taking a snapshot...";
+        try
+        {
+            var s = await Task.Run(() =>
+            {
+                var snap = FolderSnapshot.Take(root, CancellationToken.None);
+                FolderSnapshot.Save(snap);
+                return snap;
+            });
+            p.Notice = $"Snapshot saved: {Format.Number(s.Entries.Count(e => !e.Dir))} files, {Format.Number(s.Entries.Count(e => e.Dir))} folders - " +
+                       "later use \"Folder snapshot: what changed\"";
+        }
+        catch (Exception ex) { p.Notice = ""; Dialogs.Info("Folder snapshot", ex.Message); }
+    }
+
+    private async Task SnapshotCompareAsync()
+    {
+        var p = Active;
+        if (!RequireLocal(p) || p.IsVirtualList || string.IsNullOrEmpty(p.CurrentPath)) return;
+        string root = p.CurrentPath;
+        if (FolderSnapshot.TakenAt(root) is null) { p.Notice = "No snapshot of this folder yet - save one first (Folder snapshot: save)"; return; }
+        p.Notice = "Comparing with the snapshot...";
+        FolderSnapshot.Diff diff;
+        DateTime taken;
+        try
+        {
+            (diff, taken) = await Task.Run(() =>
+            {
+                var old = FolderSnapshot.Load(root) ?? throw new IOException("The snapshot could not be read");
+                return (FolderSnapshot.Compare(old, FolderSnapshot.Take(root, CancellationToken.None)), old.Taken);
+            });
+        }
+        catch (Exception ex) { p.Notice = ""; Dialogs.Info("Folder snapshot", ex.Message); return; }
+
+        if (diff.Added.Count + diff.Changed.Count + diff.Removed.Count == 0) { p.Notice = $"Nothing changed since the snapshot ({Format.Date(taken)})"; return; }
+        FileItem Make(FolderSnapshot.Entry e, string tag)
+        {
+            var full = Path.Combine(root, e.Path);
+            DateTime mod = DateTime.MinValue;
+            try { mod = e.Dir ? Directory.GetLastWriteTime(full) : new DateTime(e.Ticks, DateTimeKind.Utc).ToLocalTime(); } catch { }
+            var it = new FileItem(Path.GetFileName(full), full, e.Dir, e.Dir ? -1 : e.Size, mod, e.Dir ? FileAttributes.Directory : FileAttributes.Normal);
+            it.DisplayName = $"[{tag}] " + (!e.Dir && it.Extension.Length > 0 ? e.Path[..^(it.Extension.Length + 1)] : e.Path);
+            return it;
+        }
+        var items = diff.Added.Select(e => Make(e, "new")).Concat(diff.Changed.Select(e => Make(e, "changed"))).ToList();
+        p.LoadVirtual($"Changes since {Format.Date(taken)}: {root}", items);
+        p.Notice = $"{diff.Added.Count} new, {diff.Changed.Count} changed, {diff.Removed.Count} removed since the snapshot ({Format.Date(taken)})";
+        if (diff.Removed.Count > 0)
+        {
+            var list = string.Join("\n", diff.Removed.Take(25).Select(e => e.Path + (e.Dir ? "\\" : "")));
+            if (diff.Removed.Count > 25) list += $"\n... and {diff.Removed.Count - 25} more";
+            if (Dialogs.Ask("Removed since the snapshot", $"{diff.Removed.Count} item(s) no longer exist:\n\n{list}", 0, 0, "OK", "Copy the list") == 1)
+                try { Clipboard.SetText(string.Join(Environment.NewLine, diff.Removed.Select(e => Path.Combine(root, e.Path)))); } catch { }
+        }
     }
 
     private bool IndexReadyFor(PanelViewModel p, out string root)
@@ -2251,6 +2399,7 @@ public sealed class MainViewModel : ObservableObject
             new("TAR.BZ2", ".tar.bz2", ArchiveFormat.TarBz2, null, false),
             new("PBO (Arma 3 / DayZ) - prefix from $PBOPREFIX$", ".pbo", ArchiveFormat.Pbo, null, false)
         };
+        if (!ArmaEnabled) formats = formats.Where(f => f.Fmt != ArchiveFormat.Pbo).ToArray(); // PBO is last: other indexes stay
         int last = Math.Clamp(Settings.LastPackFormat, 0, formats.Length - 1);
         var r = Dialogs.PromptEx("Pack", $"Pack {Describe(targets)} to:", Path.Combine(destDir, baseName + formats[last].Ext),
             formats.Select(f => f.Label).ToArray(), last, "Maximum compression (slower)", false, "Pack");
@@ -2346,6 +2495,121 @@ public sealed class MainViewModel : ObservableObject
         });
         p.Notice = $"Debinarized {ok} of {files.Count} file(s)";
         if (errors.Count > 0) Dialogs.Info("Debinarize", string.Join("\n", errors.Take(20)) + (errors.Count > 20 ? $"\n... and {errors.Count - 20} more" : ""));
+        RefreshBoth();
+    }
+
+    // ===================================================================== Arma 3 Tools
+    private bool RequireArmaTools()
+    {
+        if (ArmaTools.Available) return true;
+        Dialogs.Info("Arma 3 Tools not found", ArmaTools.NotFound);
+        return false;
+    }
+
+    /// <summary>Runs an Arma tool for each (source, target) pair as a background job; asks once about existing targets</summary>
+    private async Task ArmaBatchAsync(string title, List<(string Src, string Dst)> work, bool confirmOverwrite,
+        Func<string, string, CancellationToken, Task> run)
+    {
+        if (work.Count == 0) return;
+        int existing = work.Count(w => File.Exists(w.Dst));
+        if (confirmOverwrite && existing > 0)
+        {
+            int c = Dialogs.Ask(title, $"{existing} of {work.Count} target file(s) already exist.", 0, 2, "Overwrite", "Skip existing", "Cancel");
+            if (c is 2 or < 0) return;
+            if (c == 1) work = work.Where(w => !File.Exists(w.Dst)).ToList();
+            if (work.Count == 0) return;
+        }
+        var job = new FileJob(JobKind.Copy, title);
+        job.TotalFiles = work.Count;
+        await RunJobAsync(job, _ops.RunExternalAsync(job, async ct =>
+        {
+            foreach (var (src, dst) in work)
+            {
+                ct.ThrowIfCancellationRequested();
+                job.Phase = $"{title}: {Path.GetFileName(src)}";
+                try { await run(src, dst, ct).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { job.AddError($"{Path.GetFileName(src)}: {ex.Message}"); }
+                Interlocked.Increment(ref job.FilesDone);
+            }
+        }));
+        RefreshBoth();
+    }
+
+    private List<FileItem> SelectedFilesWithExt(PanelViewModel p, params string[] exts) =>
+        p.GetTargets().Where(t => !t.IsDirectory && exts.Contains(Path.GetExtension(t.Name), StringComparer.OrdinalIgnoreCase)).ToList();
+
+    /// <summary>config.cpp -> config.bin; x.rvmat / x.sqm -> x_bin.rvmat / x_bin.sqm</summary>
+    private async Task ArmaBinarizeAsync()
+    {
+        var p = Active;
+        if (!RequireLocal(p) || !RequireArmaTools()) return;
+        var files = SelectedFilesWithExt(p, ".cpp", ".hpp", ".rvmat", ".sqm", ".bisurf");
+        if (files.Count == 0) { p.Notice = "Select config.cpp / .rvmat / .sqm files"; return; }
+        var work = files.Select(f =>
+        {
+            string ext = Path.GetExtension(f.Name), stem = Path.GetFileNameWithoutExtension(f.Name), dir = Path.GetDirectoryName(f.FullPath)!;
+            bool cpp = ext.Equals(".cpp", StringComparison.OrdinalIgnoreCase) || ext.Equals(".hpp", StringComparison.OrdinalIgnoreCase);
+            return (f.FullPath, Path.Combine(dir, cpp ? stem + ".bin" : stem + "_bin" + ext));
+        }).ToList();
+        await ArmaBatchAsync("Binarizing with CfgConvert", work, true, ArmaTools.BinarizeConfigAsync);
+    }
+
+    /// <summary>PAA -> PNG, PNG / TGA -> PAA, next to the source</summary>
+    private async Task ArmaConvertImagesAsync()
+    {
+        var p = Active;
+        if (!RequireLocal(p) || !RequireArmaTools()) return;
+        var files = SelectedFilesWithExt(p, ".paa", ".pac", ".png", ".tga");
+        if (files.Count == 0) { p.Notice = "Select .paa, .png or .tga textures"; return; }
+        var work = files.Select(f =>
+        {
+            bool fromPaa = f.Name.EndsWith(".paa", StringComparison.OrdinalIgnoreCase) || f.Name.EndsWith(".pac", StringComparison.OrdinalIgnoreCase);
+            return (f.FullPath, Path.ChangeExtension(f.FullPath, fromPaa ? ".png" : ".paa"));
+        }).ToList();
+        await ArmaBatchAsync("Converting with ImageToPAA", work, true, ArmaTools.ConvertImageAsync);
+    }
+
+    private async Task ArmaSignAsync()
+    {
+        var p = Active;
+        if (!RequireLocal(p) || !RequireArmaTools()) return;
+        var pbos = SelectedFilesWithExt(p, ".pbo");
+        if (pbos.Count == 0) { p.Notice = "Select the PBOs to sign"; return; }
+        var key = Dialogs.Prompt("Sign PBOs", $"Sign {Describe(pbos)} with the private key (.biprivatekey):", Settings.ArmaPrivateKey, "Sign");
+        if (string.IsNullOrWhiteSpace(key)) return;
+        key = Path.GetFullPath(Path.Combine(p.CurrentPath, key.Trim().Trim('"')));
+        if (!key.EndsWith(".biprivatekey", StringComparison.OrdinalIgnoreCase) || !File.Exists(key))
+        {
+            Dialogs.Info("Sign PBOs", "Select an existing .biprivatekey file (create one with \"Create signing key pair\").");
+            return;
+        }
+        Settings.ArmaPrivateKey = key;
+        await ArmaBatchAsync("Signing PBOs", pbos.Select(f => (f.FullPath, f.FullPath)).ToList(), false,
+            (pbo, _, ct) => ArmaTools.SignAsync(pbo, key, ct));
+    }
+
+    private async Task ArmaCreateKeyAsync()
+    {
+        var p = Active;
+        if (!RequireLocal(p) || !RequireArmaTools()) return;
+        var name = Dialogs.Prompt("Create signing key pair",
+            "Authority name (e.g. your tag; letters, digits, _ and -).\nThe .biprivatekey stays private, the .bikey goes to the server's Keys folder:", "", "Create");
+        if (name is null) return;
+        name = name.Trim();
+        if (!ArmaTools.IsValidAuthority(name)) { Dialogs.Info("Create signing key pair", "Use only letters, digits, _ and - (max 64)."); return; }
+        string folder = p.CurrentPath;
+        if (File.Exists(Path.Combine(folder, name + ".biprivatekey")) || File.Exists(Path.Combine(folder, name + ".bikey")))
+        {
+            Dialogs.Info("Create signing key pair", $"Keys named \"{name}\" already exist here - an existing key is never overwritten.");
+            return;
+        }
+        try
+        {
+            await ArmaTools.CreateKeyAsync(name, folder, CancellationToken.None);
+            Settings.ArmaPrivateKey = Path.Combine(folder, name + ".biprivatekey");
+            p.Notice = $"Created {name}.biprivatekey and {name}.bikey - keep the private key safe, never upload it";
+        }
+        catch (Exception ex) { Dialogs.Info("Create signing key pair", ex.Message); }
         RefreshBoth();
     }
 
@@ -2823,14 +3087,8 @@ public sealed class MainViewModel : ObservableObject
     {
         if (!Updates.IsConfigured)
         {
-            if (!manual) return;
-            var feed = Dialogs.Prompt("Update source",
-                "GitHub repository address (https://github.com/name/NovaCommander) or a URL / folder containing releases.win.json:",
-                Settings.UpdateFeed, "Save");
-            if (string.IsNullOrWhiteSpace(feed)) return;
-            Settings.UpdateFeed = feed.Trim();
-            Settings.Save();
-            Updates = new UpdateService(Settings.EffectiveUpdateFeed, Settings.UpdateChannel);
+            if (manual) Dialogs.Info("Updates", "The update service could not be started. Updates are published at " + Settings.DefaultUpdateFeed + "/releases");
+            return;
         }
         if (!Updates.IsInstalled)
         {

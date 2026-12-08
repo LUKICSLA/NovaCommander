@@ -62,8 +62,8 @@
                             <TextBox x:Name="LogDaysBox" Width="100" IsEnabled="{Binding IsChecked, ElementName=LogCheck}"/>
                             <Button Content="Open log folder" Click="OnOpenLogFolder" Margin="8,0,0,0"/>
                         </StackPanel>
-                        <TextBlock Style="{StaticResource Label}" Text="Update source (GitHub repository or a URL / folder with releases.win.json)" Margin="0,16,0,4"/>
-                        <TextBox x:Name="FeedBox"/>
+                        <TextBlock Style="{StaticResource Label}" Text="Update source (GitHub Releases)" Margin="0,16,0,4"/>
+                        <TextBox x:Name="FeedBox" IsReadOnly="True" IsTabStop="False" Foreground="{DynamicResource TextSecondary}"/>
                         <TextBlock x:Name="PortableText" Margin="0,16,0,0" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
                     </StackPanel>
                 </ScrollViewer>
@@ -89,9 +89,16 @@
                         <TextBlock Style="{StaticResource Label}" Text="Path to svn.exe (empty = find automatically)"/>
                         <TextBox x:Name="SvnBox"/>
                         <TextBlock x:Name="SvnFound" Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>
+                        <TextBlock Style="{StaticResource Label}" Text="Editor for F4 (empty = built-in editor with syntax highlighting; or e.g. the path to Code.exe / notepad++.exe)" Margin="0,16,0,4"/>
+                        <TextBox x:Name="EditorBox"/>
                         <TextBlock Style="{StaticResource Label}" Text="Path to 7-Zip (7z.exe, empty = find automatically) - for 7z archives and ZIP with a password" Margin="0,16,0,4"/>
                         <TextBox x:Name="SevenZipBox"/>
                         <TextBlock x:Name="SevenZipFound" Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>
+                        <CheckBox x:Name="ArmaCheck" Margin="0,16,0,0"
+                                  Content="Arma 3 tools - PBO packing and the Arma commands in the palette (opening PBOs and previews work always)"/>
+                        <TextBlock Style="{StaticResource Label}" Text="Arma 3 Tools folder (empty = find automatically via Steam) - CfgConvert, ImageToPAA, PBO signing" Margin="0,8,0,4"/>
+                        <TextBox x:Name="ArmaToolsBox"/>
+                        <TextBlock x:Name="ArmaToolsFound" Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>
                         <CheckBox x:Name="GitCheck" Margin="0,16,0,0"
                                   Content="Show Git status in panels (branch, changed files) - needs Git for Windows"/>
                         <TextBlock x:Name="GitFound" Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource TextSecondary}"/>

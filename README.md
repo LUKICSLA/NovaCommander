@@ -91,11 +91,19 @@ Tip: the command line below the panels runs commands in the current folder, and 
 - Verification understands GNU (`hash *file`), BSD (`SHA256 (file) = hash`) and SFV formats.
 
 ### Archives
-- Browse archives like folders – **ZIP, 7Z, RAR (including RAR5), TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2 and XZ**: press `Enter` on an archive (`Ctrl+PgDn` tries to open any file as an archive) and copy files out with `F5`.
+- Browse archives like folders – **ZIP, 7Z, RAR (including RAR5), TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2, XZ and PBO**: press `Enter` on an archive (`Ctrl+PgDn` tries to open any file as an archive) and copy files out with `F5`.
+- **Change archives in place** – ZIP, PBO and 7Z (7Z needs [7-Zip](https://www.7-zip.org)): copy files in with `F5`, delete (`F8`), rename (`F2`), create folders (`F7`) and edit a file with `F4` – it is saved back into the archive when you close the editor. All changes of one operation are written at once into a temporary copy, which replaces the archive only when it is complete. RAR, TAR and password-protected archives stay read-only.
 - **Password-protected** 7z and RAR archives: Nova Commander asks for the password when you open or extract them.
 - **Extract** (`Alt+F9`), optionally each archive into its own folder. Solid 7z and RAR archives are extracted in one pass, which is much faster than file by file.
-- **Pack** (`Alt+F5`) to ZIP, TAR, TAR.GZ and TAR.BZ2 – and, if [7-Zip](https://www.7-zip.org) is installed, to **7Z** (best compression) and **password-protected 7Z or ZIP** (AES-256; 7Z also hides the file names).
+- **Pack** (`Alt+F5`) to ZIP, TAR, TAR.GZ, TAR.BZ2 and PBO – and, if [7-Zip](https://www.7-zip.org) is installed, to **7Z** (best compression) and **password-protected 7Z or ZIP** (AES-256; 7Z also hides the file names).
 - Protected against "zip slip": entries pointing outside the target folder are skipped.
+
+### Arma 3
+- **PBO files** open like folders, extract (`Alt+F9`) and pack (`Alt+F5`) – the prefix from the PBO header appears as `$PBOPREFIX$`, so an extracted addon can be packed again as it was. Compressed entries of old PBOs are unpacked; EBO files (protected official content) are recognized but can't be opened.
+- **Binarized configs** – `config.bin`, binarized `.rvmat`, `mission.sqm` – are shown as readable config text in the viewer (`F3`), also inside PBOs, and *Debinarize config* saves them as `.cpp`.
+- **SQF and configs** get syntax highlighting in the viewer and the editor.
+- With the free **Arma 3 Tools** from Steam (found automatically): `.paa` textures in the viewer, *Binarize config* (CfgConvert, with `#include` and `#define`), PNG / TGA ↔ PAA conversion (ImageToPAA), PBO signing and key pairs (DSSignFile, DSCreateKey).
+- The Arma commands appear in the command palette when Arma 3 Tools are installed, or when you turn them on in Settings → External programs.
 
 ### Network: FTP, FTPS and SFTP (`Ctrl+N`)
 - A server opens directly in a panel; copy, move, delete, rename, create folders and preview files just like on a local drive.
@@ -158,8 +166,11 @@ Tip: the command line below the panels runs commands in the current folder, and 
 - **Compare file contents** (`Ctrl+Shift+D`) with a side-by-side text diff, navigation between changes (`F7` / `Shift+F7`) and a "changes only" view. Binary files are compared byte by byte.
 - **Viewer** (`F3`) and **quick view in the other panel** (`Ctrl+Q`, follows the cursor as you move):
   - images with zoom (`Z` toggles fit / 100 %, `Ctrl` + mouse wheel zooms), including formats Windows can show such as HEIC or WebP,
-  - text with find (`Ctrl+F`, `F3` / `Shift+F3`), line wrapping (`W`), encoding choice (UTF-8, UTF-16, Windows and DOS code pages; detected automatically) and *Load whole file* for big logs,
+  - text with syntax highlighting (C#, XML, JSON, JavaScript, PowerShell, Python, SQL, C++, Markdown, SQF and more) and line numbers, find (`Ctrl+F`, `F3` / `Shift+F3`), line wrapping (`W`), encoding choice (UTF-8, UTF-16, Windows and DOS code pages; detected automatically) and *Load whole file* for big logs,
   - hex view for binary files, audio and video playback, the contents of archives, the size and largest items of folders, and the Windows preview image of PDFs, Office documents and other files.
+- **Built-in editor** (`F4`) with the same syntax highlighting, line numbers, find (`Ctrl+F`), word wrap (`Alt+Z`) and the current line highlighted. Files are saved in their original encoding (with or without BOM, also Windows code pages – you are offered UTF-8 if a character can't be stored), through a temporary file, so a failed save never leaves a half-written file. Prefer your own editor? Set it in Settings → External programs.
+- **Previous versions** (`Alt+Shift+H`) of the selected file from Windows shadow copies (System Restore points and backup tools) – only the versions that differ, ready to view (`F3`), compare (`Ctrl+Shift+D`) or copy back (`F5`). On `..` it lists older versions of the whole folder, so you can get back files that were deleted since. No administrator rights needed.
+- **Folder snapshots** (command palette): save the state of a folder, and later see what is new, what changed and what was removed – for example what an installer, an update or a build wrote. New and changed files open as a list you can work with; removed items can be copied to the clipboard.
 - **Thumbnails view** (`Ctrl+Shift+T`) shows large previews of images, videos and documents instead of the list; thumbnails load in the background only for what is visible.
 - **Windows context menu** (`Shift+F10` or *More options* in the right-click menu) – the same menu as in File Explorer, with *Open with*, *Send to* and entries added by other programs.
 - **Custom tools** (`Alt+X`) – run your own commands on the current file, the selection or the folder (set them up in Settings).
@@ -178,7 +189,7 @@ Tip: the command line below the panels runs commands in the current folder, and 
 | `F2` / `Shift+F6` | rename | `Ctrl+M` | multi-rename |
 | `Shift+F2` | compare folders | `Ctrl+B` | branch view |
 | `F3` | quick view | `Alt+F7` | find files / duplicates |
-| `F4` | edit | `Ctrl+Shift+S` | synchronize folders |
+| `F4` | edit (built-in editor) | `Ctrl+Shift+S` | synchronize folders |
 | `F5` / `F6` | copy / move | `Ctrl+Shift+D` | compare contents |
 | `F7` | new folder | `Ctrl+Shift+H` | create checksums |
 | `F8` / `Del` | delete to Recycle Bin | `Ctrl+Shift+V` | verify checksums |
@@ -215,7 +226,7 @@ Open **Settings** with `Ctrl+,` or the gear button in the title bar:
 
 - **General** – theme, accent color (violet, blue, teal, green, orange, pink, red), hidden files, verify copies by default, how many files are processed at once (1–2 for hard drives, 8+ for fast SSDs; hard drives are limited automatically), the RAM buffer for large files, the log, notifications, automatic updates, the update channel (*Stable* or *Nightly*) and the update source.
 - **File index** – turn it on or off, choose drives, fast first indexing on NTFS, folder sizes from the index, and how often the saved index is checked at startup.
-- **External programs** – paths to `svn.exe` and 7-Zip (both are found automatically when installed).
+- **External programs** – paths to `svn.exe`, 7-Zip and Arma 3 Tools (found automatically when installed), your own editor for `F4` (empty = the built-in one), and the Arma 3 commands on or off.
 - **Keyboard shortcuts** – give any command your own shortcut. Default shortcuts keep working unless you assign them to another command.
 - **Custom tools** – add your own commands (your editor, a script, a converter) with a name, program, arguments and an optional shortcut.
 

@@ -6,6 +6,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using NovaCommander.Native;
 using NovaCommander.Services;
+using NovaCommander.Services.Arma;
 using NovaCommander.Services.Vfs;
 
 namespace NovaCommander.Views;
@@ -68,6 +69,8 @@ public partial class PreviewControl : UserControl
             if (cts.IsCancellationRequested) return;
             if (MediaExt.Contains(ext)) { ShowMedia(path); return; }
             if (ArchiveVfs.IsSupported(path)) { await ShowArchiveAsync(path, cts.Token); return; }
+            if ((ext.Equals(".paa", StringComparison.OrdinalIgnoreCase) || ext.Equals(".pac", StringComparison.OrdinalIgnoreCase))
+                && await ShowPaaAsync(path, cts.Token)) return;
             if (ShellPreviewExt.Contains(ext) && await ShowShellThumbnailAsync(path, cts.Token)) return;
             await ShowTextAsync(path, TextPreview.DefaultTextLimit, cts.Token);
         }
@@ -97,6 +100,26 @@ public partial class PreviewControl : UserControl
         MessageText.Text = "";
         MessageText.ClearValue(FontFamilyProperty);
         InfoText.Text = "";
+    }
+
+    /// <summary>Arma texture: converted to PNG by ImageToPAA (cached in %TEMP%)</summary>
+    private async Task<bool> ShowPaaAsync(string path, CancellationToken ct)
+    {
+        string? png;
+        try { png = await ArmaTools.PaaPreviewAsync(path, ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            MessageText.Text = "The texture could not be converted:\n" + ex.Message;
+            return true;
+        }
+        if (png is null)
+        {
+            MessageText.Text = "PAA textures are previewed with ImageToPAA from Arma 3 Tools (free on Steam: Library > Tools).";
+            return true;
+        }
+        if (ct.IsCancellationRequested || !await ShowImageAsync(png, ct)) return false;
+        InfoText.Text += "  •  PAA texture (via ImageToPAA)";
+        return true;
     }
 
     private async Task<bool> ShowImageAsync(string path, CancellationToken ct)
@@ -153,7 +176,10 @@ public partial class PreviewControl : UserControl
         var r = await Task.Run(() => TextPreview.Load(path, cp, limit, ct), ct);
         if (ct.IsCancellationRequested) return;
         TextView.Text = r.Text + (r.Truncated ? $"\n\n- showing the first {Format.Size(r.IsHex ? TextPreview.HexLimit : limit)} -" : "");
-        TextView.TextWrapping = WrapCheck.IsChecked == true && !r.IsHex ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        TextView.WordWrap = WrapCheck.IsChecked == true && !r.IsHex;
+        TextView.ShowLineNumbers = !r.IsHex;
+        TextView.SyntaxHighlighting = r.IsHex ? null : r.Note is not null ? Syntax.For("config.cpp") : Syntax.For(path);
+        TextView.ScrollToHome();
         TextView.Visibility = Visibility.Visible;
         TextTools.Visibility = Visibility.Visible;
         LoadAllButton.Visibility = r.Truncated && !r.IsHex ? Visibility.Visible : Visibility.Collapsed;
@@ -181,7 +207,9 @@ public partial class PreviewControl : UserControl
         }, ct);
         if (ct.IsCancellationRequested) return;
         TextView.Text = text;
-        TextView.TextWrapping = TextWrapping.NoWrap;
+        TextView.WordWrap = false;
+        TextView.ShowLineNumbers = false;
+        TextView.SyntaxHighlighting = null;
         TextView.Visibility = Visibility.Visible;
         MessageText.Text = "";
         InfoText.Text += "  •  archive contents (Enter opens it)";
@@ -212,7 +240,9 @@ public partial class PreviewControl : UserControl
         }, ct);
         if (ct.IsCancellationRequested) return;
         TextView.Text = text;
-        TextView.TextWrapping = TextWrapping.NoWrap;
+        TextView.WordWrap = false;
+        TextView.ShowLineNumbers = false;
+        TextView.SyntaxHighlighting = null;
         TextView.Visibility = Visibility.Visible;
         MessageText.Text = "";
         InfoText.Text = path;
@@ -242,8 +272,7 @@ public partial class PreviewControl : UserControl
     }
 
     // ===================================================================== text tools
-    private void OnWrap(object sender, RoutedEventArgs e) =>
-        TextView.TextWrapping = WrapCheck.IsChecked == true ? TextWrapping.Wrap : TextWrapping.NoWrap;
+    private void OnWrap(object sender, RoutedEventArgs e) => TextView.WordWrap = WrapCheck.IsChecked == true;
 
     private void OnEncodingChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -290,8 +319,7 @@ public partial class PreviewControl : UserControl
         if (i < 0) { FindStatus.Text = "Not found"; return; }
         TextView.Focus();
         TextView.Select(i, q.Length);
-        int line = TextView.GetLineIndexFromCharacterIndex(i);
-        if (line >= 0) TextView.ScrollToLine(line);
+        TextView.ScrollToLine(TextView.Document.GetLineByOffset(i).LineNumber);
         FindStatus.Text = $"{TextPreview.CountMatches(TextView.Text, q)} matches";
     }
 

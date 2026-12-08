@@ -28,6 +28,13 @@ public interface IVfs : IDisposable
     Task DeleteAsync(string path, bool isDirectory, CancellationToken ct);
     Task RenameAsync(string from, string to, CancellationToken ct);
     Task SetModifiedAsync(string path, DateTime time, CancellationToken ct);
+
+    /// <summary>True when writes are buffered and still have to be saved (archives)</summary>
+    bool HasPendingChanges => false;
+    /// <summary>Saves buffered writes; call after an operation (copy, delete, rename...) finishes</summary>
+    Task CommitAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Drops buffered writes (operation cancelled or failed)</summary>
+    void DiscardChanges() { }
 }
 
 public static class VfsExtensions

@@ -27,6 +27,34 @@ public static partial class SevenZip
         return candidates.FirstOrDefault(File.Exists);
     }
 
+    public sealed record RunResult(int ExitCode, string Output, string Error);
+
+    /// <summary>Runs 7-Zip with any arguments (archive editing)</summary>
+    public static async Task<RunResult> RunAsync(IEnumerable<string> args, string workDir, CancellationToken ct)
+    {
+        if (Exe is null) throw new InvalidOperationException("7-Zip is not installed. Install it from 7-zip.org or set its path in Settings.");
+        var psi = new ProcessStartInfo(Exe)
+        {
+            WorkingDirectory = workDir,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("7-Zip could not be started");
+        proc.StandardInput.Close();
+        using var reg = ct.Register(() => { try { proc.Kill(entireProcessTree: true); } catch { } });
+        var outTask = proc.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var errTask = proc.StandardError.ReadToEndAsync(CancellationToken.None);
+        await proc.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return new RunResult(proc.ExitCode, (await outTask.ConfigureAwait(false)).Trim(), (await errTask.ConfigureAwait(false)).Trim());
+    }
+
     [GeneratedRegex(@"(\d{1,3})%")]
     private static partial Regex Percent();
 

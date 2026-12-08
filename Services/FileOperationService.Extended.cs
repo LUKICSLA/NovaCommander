@@ -49,6 +49,32 @@ public sealed partial class FileOperationService
     public Task TransferAsync(FileJob job, IVfs src, IReadOnlyList<(string Path, bool IsDir)> sources, IVfs dst, string destDir,
         bool move, ConflictResolver resolver) => RunJob(job, async ct =>
     {
+        try { await TransferCoreAsync(job, src, sources, dst, destDir, move, resolver, ct).ConfigureAwait(false); }
+        catch
+        {
+            dst.DiscardChanges();
+            src.DiscardChanges();
+            throw;
+        }
+        await CommitVfsAsync(job, dst, ct).ConfigureAwait(false);
+        if (!ReferenceEquals(src, dst)) await CommitVfsAsync(job, src, ct).ConfigureAwait(false);
+    });
+
+    /// <summary>Saves buffered archive changes at the end of an operation</summary>
+    private static async Task CommitVfsAsync(FileJob job, IVfs vfs, CancellationToken ct)
+    {
+        if (!vfs.HasPendingChanges) return;
+        job.Phase = "Saving " + vfs.DisplayName + "...";
+        try { await vfs.CommitAsync(ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            job.AddError($"{vfs.DisplayName}: the changes could not be saved - {ex.Message}");
+        }
+    }
+
+    private async Task TransferCoreAsync(FileJob job, IVfs src, IReadOnlyList<(string Path, bool IsDir)> sources, IVfs dst, string destDir,
+        bool move, ConflictResolver resolver, CancellationToken ct)
+    {
         job.Phase = "Scanning...";
         var files = new List<(string Src, string Dst, long Len, DateTime Mod)>();
         var dirs = new List<string>();
@@ -174,11 +200,12 @@ public sealed partial class FileOperationService
         if (move && failed == 0 && src.CanWrite)
             foreach (var r in rootsToDelete)
                 try { await src.DeleteAsync(r, true, ct).ConfigureAwait(false); } catch (Exception ex) { job.AddError($"{r}: {ex.Message}"); }
-    });
+    }
 
     private static async Task FinishWrite(Stream s, CancellationToken ct)
     {
         if (s is ReleasingStream rs) await rs.CompleteAsync(ct).ConfigureAwait(false);
+        else if (s is ArchiveVfs.PendingStream ps) await ps.CompleteAsync(ct).ConfigureAwait(false);
         else
         {
             await s.FlushAsync(ct).ConfigureAwait(false);
@@ -190,13 +217,18 @@ public sealed partial class FileOperationService
     {
         job.TotalFiles = items.Count;
         job.Phase = "Deleting...";
-        foreach (var (p, d) in items)
+        try
         {
-            await job.PausePointAsync(ct).ConfigureAwait(false);
-            try { await vfs.DeleteAsync(p, d, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { job.AddError($"{p}: {ex.Message}"); }
-            Interlocked.Increment(ref job.FilesDone);
+            foreach (var (p, d) in items)
+            {
+                await job.PausePointAsync(ct).ConfigureAwait(false);
+                try { await vfs.DeleteAsync(p, d, ct).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { job.AddError($"{p}: {ex.Message}"); }
+                Interlocked.Increment(ref job.FilesDone);
+            }
         }
+        catch { vfs.DiscardChanges(); throw; }
+        await CommitVfsAsync(job, vfs, ct).ConfigureAwait(false);
     });
 
     /// <summary>Copies source/target pairs for sync, small files in parallel</summary>

@@ -53,7 +53,7 @@ public partial class SettingsWindow : ToolWindow
         RamBufferBox.Text = _s.RamBufferMb.ToString(CultureInfo.InvariantCulture);
         LogCheck.IsChecked = _s.Logging;
         LogDaysBox.Text = _s.LogKeepDays.ToString(CultureInfo.InvariantCulture);
-        FeedBox.Text = _s.UpdateFeed;
+        FeedBox.Text = Settings.DefaultUpdateFeed;
         PortableText.Text = Settings.IsPortable
             ? $"Portable mode: settings and the index are stored in {Settings.DataFolder}"
             : $"Settings are stored in {Settings.DataFolder}. For a portable copy, put an empty portable.txt file next to NovaCommander.exe.";
@@ -83,7 +83,11 @@ public partial class SettingsWindow : ToolWindow
         SvnBox.Text = _s.SvnPath;
         SvnFound.Text = SvnService.Exe is { } svn ? "Found: " + svn : "svn.exe was not found";
         SevenZipBox.Text = _s.SevenZipPath;
+        EditorBox.Text = _s.EditorPath;
         SevenZipFound.Text = SevenZip.Exe is { } sz ? "Found: " + sz : "7-Zip was not found - get it free from 7-zip.org";
+        ArmaCheck.IsChecked = _vm.ArmaEnabled;
+        ArmaToolsBox.Text = _s.ArmaToolsPath;
+        ArmaToolsFound.Text = NovaCommander.Services.Arma.ArmaTools.Root is { } a3 ? "Found: " + a3 : "Arma 3 Tools were not found - install them free from Steam (Library > Tools)";
 
         // keyboard
         _keys = vm.DefaultCommands.Select(c => new KeyRow
@@ -223,7 +227,6 @@ public partial class SettingsWindow : ToolWindow
         _s.RamBufferMb = ramMb;
         _s.Logging = LogCheck.IsChecked == true;
         _s.LogKeepDays = logDays;
-        _s.UpdateFeed = FeedBox.Text.Trim();
 
         _s.IndexEnabled = IndexCheck.IsChecked == true;
         _s.IndexFolderSizes = FolderSizesCheck.IsChecked == true;
@@ -234,6 +237,10 @@ public partial class SettingsWindow : ToolWindow
         _s.SvnPath = SvnBox.Text.Trim();
         _s.GitEnabled = GitCheck.IsChecked == true;
         _s.SevenZipPath = SevenZipBox.Text.Trim();
+        _s.EditorPath = EditorBox.Text.Trim();
+        _s.ArmaToolsPath = ArmaToolsBox.Text.Trim();
+        // untouched = keep following whether Arma 3 Tools are installed
+        if ((ArmaCheck.IsChecked == true) != _vm.ArmaEnabled) _s.ArmaEnabled = ArmaCheck.IsChecked == true;
 
         _s.KeyBindings = _keys.Where(k => k.Custom.Length > 0).ToDictionary(k => k.Id, k => k.Custom);
         _s.CustomTools = _tools.ToList();

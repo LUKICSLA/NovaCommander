@@ -49,6 +49,8 @@
     <PackageReference Include="SharpCompress" Version="0.38.0" />
     <!-- Installer and auto-updates -->
     <PackageReference Include="Velopack" Version="1.2.161" />
+    <!-- Text editor / viewer with syntax highlighting -->
+    <PackageReference Include="AvalonEdit" Version="6.3.0.90" />
   </ItemGroup>
 
   <!-- Faster startup on publish -->

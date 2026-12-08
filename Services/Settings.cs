@@ -55,15 +55,20 @@ public sealed class Settings
     public string Accent { get; set; } = "Violet";
     /// <summary>Path to 7z.exe; empty = auto-detect</summary>
     public string SevenZipPath { get; set; } = "";
+    /// <summary>Editor for F4; empty = built-in editor with syntax highlighting</summary>
+    public string EditorPath { get; set; } = "";
+    /// <summary>Arma 3 commands in the palette and PBO packing; null = on when Arma 3 Tools are installed</summary>
+    public bool? ArmaEnabled { get; set; }
+    /// <summary>Arma 3 Tools folder; empty = auto-detect (Steam)</summary>
+    public string ArmaToolsPath { get; set; } = "";
+    /// <summary>Last .biprivatekey used to sign PBOs</summary>
+    public string ArmaPrivateKey { get; set; } = "";
 
-    /// <summary>Update source: GitHub repo URL or a URL/folder with releases.win.json</summary>
-    public string UpdateFeed { get; set; } = DefaultUpdateFeed;
-
-    /// <summary>Default update source (GitHub Releases)</summary>
+    /// <summary>Update source (GitHub Releases); fixed, an old "UpdateFeed" in settings.json is ignored</summary>
     public const string DefaultUpdateFeed = "https://github.com/LUKICSLA/NovaCommander";
 
     [System.Text.Json.Serialization.JsonIgnore]
-    public string EffectiveUpdateFeed => string.IsNullOrWhiteSpace(UpdateFeed) ? DefaultUpdateFeed : UpdateFeed;
+    public string EffectiveUpdateFeed => DefaultUpdateFeed;
     public bool AutoCheckUpdates { get; set; } = true;
     /// <summary>"stable" = regular releases, "nightly" = automatic nightly builds</summary>
     public string UpdateChannel { get; set; } = UpdateService.Stable;

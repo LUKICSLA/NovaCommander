@@ -1,6 +1,7 @@
 <UserControl x:Class="NovaCommander.Views.PreviewControl"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:avalonEdit="http://icsharpcode.net/sharpdevelop/avalonedit"
              Focusable="False">
     <Grid>
         <Grid.RowDefinitions>
@@ -51,16 +52,11 @@
                         </Image.LayoutTransform>
                     </Image>
                 </ScrollViewer>
-                <TextBox x:Name="TextView" IsReadOnly="True" BorderThickness="0" Background="Transparent" IsReadOnlyCaretVisible="True"
-                         FontFamily="{StaticResource MonoFont}" FontSize="12.5" Padding="12"
+                <avalonEdit:TextEditor x:Name="TextView" IsReadOnly="True" BorderThickness="0" Background="Transparent"
+                         Foreground="{DynamicResource TextPrimary}" LineNumbersForeground="{DynamicResource TextSecondary}"
+                         FontFamily="{StaticResource MonoFont}" FontSize="12.5" Padding="8"
                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                         AcceptsReturn="True" TextWrapping="NoWrap" Visibility="Collapsed">
-                    <TextBox.Template>
-                        <ControlTemplate TargetType="TextBox">
-                            <ScrollViewer x:Name="PART_ContentHost" Padding="{TemplateBinding Padding}"/>
-                        </ControlTemplate>
-                    </TextBox.Template>
-                </TextBox>
+                         WordWrap="False" Visibility="Collapsed"/>
                 <MediaElement x:Name="Media" LoadedBehavior="Manual" UnloadedBehavior="Stop" Visibility="Collapsed" Margin="8"
                               MediaOpened="OnMediaOpened" MediaEnded="OnMediaEnded" MediaFailed="OnMediaFailed"/>
                 <TextBlock x:Name="MessageText" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"

@@ -383,6 +383,17 @@ public partial class MainWindow : Window, IDialogService
         return r.Index == 0 ? (r.Text ?? "", r.Choice, r.Check) : null;
     }
 
+    public Task<bool>? EditFile(string path)
+    {
+        if (!EditorWindow.CanEdit(path)) return null;
+        var tcs = new TaskCompletionSource<bool>();
+        // not owned: the editor can go behind the main window like any app window
+        var w = new EditorWindow(path) { WindowStartupLocation = WindowStartupLocation.CenterScreen };
+        w.Closed += (_, _) => tcs.TrySetResult(w.Saved);
+        w.Show();
+        return tcs.Task;
+    }
+
     public void QuickView(string path)
     {
         var w = new QuickViewWindow(path) { Owner = this };
