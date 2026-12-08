@@ -11,7 +11,7 @@
     <AssemblyName>NovaCommander</AssemblyName>
     <RootNamespace>NovaCommander</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.0.1</Version>
+    <Version>1.0.5</Version>
     <Product>Nova Commander</Product>
     <StartupObject>NovaCommander.Program</StartupObject>
     <ApplicationIcon>Assets\NovaCommander.ico</ApplicationIcon>

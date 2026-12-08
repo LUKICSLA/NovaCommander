@@ -280,8 +280,8 @@ build/release.ps1   local release build with Velopack
 Releases are built and published by GitHub Actions:
 
 ```powershell
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.0.5
+git push origin v1.0.5
 ```
 
 Alternatively, go to **Actions -> Release -> Run workflow** and enter a version number. The workflow builds a self-contained app, writes release notes from the commits since the previous tag, creates a delta package against the previous version and uploads everything to GitHub Releases. Versions with a suffix, such as `1.1.0-beta.1`, are published as pre-releases. The **Build** workflow checks every push and pull request to `production`.

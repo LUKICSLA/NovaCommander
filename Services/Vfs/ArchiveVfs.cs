@@ -1,6 +1,7 @@
 using System.Formats.Tar;
 using System.IO.Compression;
 using NovaCommander.Models;
+using NovaCommander.Services.Arma;
 using SharpCompress.Archives;
 using SharpCompress.Readers;
 
@@ -24,12 +25,15 @@ public sealed class ArchiveVfs : IVfs
     private static readonly string[] SharpTarExt = { ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz", ".tar.lz", ".tlz" };
     /// <summary>A single compressed file</summary>
     private static readonly string[] SingleExt = { ".bz2", ".xz", ".lz" };
+    /// <summary>Bohemia Interactive PBO (Arma, DayZ); EBO = encrypted, recognized only to explain it can't be opened</summary>
+    private static readonly string[] PboExt = { ".pbo", ".ebo" };
 
-    private enum Kind { Zip, Tar, Sharp, Single }
+    private enum Kind { Zip, Tar, Sharp, Single, Pbo }
 
     /// <summary>All file extensions that can be opened, for display</summary>
-    public static string SupportedText => "ZIP, 7Z, RAR, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2, XZ";
+    public static string SupportedText => "ZIP, 7Z, RAR, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2, XZ, PBO";
 
+    public static bool IsPbo(string path) => PboExt.Any(path.ToLowerInvariant().EndsWith);
     public static bool IsSharpArchive(string path) => SharpExt.Any(path.ToLowerInvariant().EndsWith);
     public static bool IsSharpTar(string path) => SharpTarExt.Any(path.ToLowerInvariant().EndsWith);
     public static bool IsSingleCompressed(string path) => !IsSharpTar(path) && SingleExt.Any(path.ToLowerInvariant().EndsWith);
@@ -43,12 +47,16 @@ public sealed class ArchiveVfs : IVfs
         public DateTime Modified;
         public ZipArchiveEntry? Zip;
         public IArchiveEntry? Sharp;
+        public PboEntry? Pbo;
+        /// <summary>Synthesized content (the $PBOPREFIX$ of a PBO)</summary>
+        public byte[]? Inline;
     }
 
     private readonly Dictionary<string, List<Node>> _dirs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Node> _all = new(StringComparer.OrdinalIgnoreCase);
     private ZipArchive? _zip;
     private IArchive? _sharp;
+    private PboFile? _pbo;
     private readonly object _sharpLock = new();
     private readonly string? _password;
     private readonly Kind _kind;
@@ -57,7 +65,7 @@ public sealed class ArchiveVfs : IVfs
     public static bool IsSupported(string path)
     {
         var p = path.ToLowerInvariant();
-        return ZipExt.Any(p.EndsWith) || TarExt.Any(p.EndsWith) || SharpExt.Any(p.EndsWith) || SharpTarExt.Any(p.EndsWith) || SingleExt.Any(p.EndsWith);
+        return ZipExt.Any(p.EndsWith) || TarExt.Any(p.EndsWith) || SharpExt.Any(p.EndsWith) || SharpTarExt.Any(p.EndsWith) || SingleExt.Any(p.EndsWith) || PboExt.Any(p.EndsWith);
     }
 
     private ArchiveVfs(string path, string? password)
@@ -67,7 +75,8 @@ public sealed class ArchiveVfs : IVfs
         var p = Root.ToLowerInvariant();
         _isGz = p.EndsWith(".gz") || p.EndsWith(".tgz");
         _isTar = p.EndsWith(".tar") || p.EndsWith(".tgz") || p.EndsWith(".tar.gz") || IsSharpTar(p);
-        _kind = IsSharpArchive(p) ? Kind.Sharp
+        _kind = IsPbo(p) ? Kind.Pbo
+              : IsSharpArchive(p) ? Kind.Sharp
               : IsSingleCompressed(p) ? Kind.Single
               : _isTar || _isGz ? Kind.Tar
               : Kind.Zip;
@@ -86,6 +95,7 @@ public sealed class ArchiveVfs : IVfs
                 case Kind.Tar: a.IndexTar(); break;
                 case Kind.Sharp: a.IndexSharp(); break;
                 case Kind.Single: a.IndexSingle(); break;
+                case Kind.Pbo: a.IndexPbo(); break;
                 default:
                     try
                     {
@@ -286,6 +296,25 @@ public sealed class ArchiveVfs : IVfs
         Add(Path.GetFileNameWithoutExtension(Root), false, -1, File.GetLastWriteTime(Root), null);
     }
 
+    private void IndexPbo()
+    {
+        Children("");
+        _pbo = PboFile.Read(Root);
+        var fallback = File.GetLastWriteTime(Root);
+        foreach (var e in _pbo.Entries)
+        {
+            var node = AddNode(e.Name, false, e.Length, e.Timestamp == 0 ? fallback : e.Modified);
+            if (node is not null) node.Pbo = e;
+        }
+        // the prefix lives in the PBO header: show it as $PBOPREFIX$, so files copied out can be packed again
+        if (_pbo.Prefix is { Length: > 0 } prefix && !_all.ContainsKey("$PBOPREFIX$"))
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(prefix);
+            var node = AddNode("$PBOPREFIX$", false, bytes.Length, fallback);
+            if (node is not null) node.Inline = bytes;
+        }
+    }
+
     /// <summary>Decompresses a single .bz2 / .xz / .lz file</summary>
     public static Stream OpenSingle(Stream fs, string path)
     {
@@ -342,6 +371,8 @@ public sealed class ArchiveVfs : IVfs
     {
         var inner = Inner(path);
         if (!_all.TryGetValue(inner, out var node) || node.IsDir) throw new FileNotFoundException(path);
+        if (node.Inline is { } inline) return new MemoryStream(inline, false);
+        if (node.Pbo is { } pe) return await Task.Run(() => _pbo!.OpenEntry(pe), ct).ConfigureAwait(false);
         if (node.Zip is not null) return node.Zip.Open();
         if (node.Sharp is { } se)
         {

@@ -15,7 +15,9 @@ public static class Program
             return;
         }
 
-        VelopackApp.Build().Run();
+        VelopackApp.Build()
+            .OnRestarted(_ => Services.ReleaseNotes.MarkRestartedAfterUpdate()) // started right after an update was applied
+            .Run();
 
         var app = new App();
         app.InitializeComponent();

@@ -33,6 +33,7 @@ public partial class MainWindow : Window, IDialogService
             ActiveView.FocusList();
         };
         SourceInitialized += OnSourceInitialized;
+        ContentRendered += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(ShowWhatsNew));
         ThemeManager.ThemeChanged += () => Win32.ApplyWindowStyle(new WindowInteropHelper(this).Handle, ThemeManager.IsDark);
         _vm.FocusRequested += () => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ActiveView.FocusList());
         _vm.QuickViewChanged += OnQuickViewChanged;
@@ -57,6 +58,36 @@ public partial class MainWindow : Window, IDialogService
             CommandBox.Focus();
             CommandBox.CaretIndex = CommandBox.Text.Length;
         };
+    }
+
+    /// <summary>Theme keys for the "What's new" window (same look as ModernDialog)</summary>
+    private static readonly WhatsNewTheme WhatsNewLook = new(
+        Background: "PanelSolid", Surface: "InputBackground", Border: "PanelBorder",
+        Text: "TextPrimary", Muted: "TextSecondary", Link: "AccentBrush",
+        PrimaryButtonStyle: "AccentButton", FontFamilyKey: "UiFont", AccentStrip: "AccentGradientH", CustomChrome: true);
+
+    /// <summary>First start after an update: the automatically generated release notes of the new version</summary>
+    private void ShowWhatsNew()
+    {
+        if (ReleaseNotes.TakeForStartup() is not { } info) return;
+        Log.Info("Update", $"showing release notes {info.PreviousVersion ?? "?"} -> {info.Version}");
+        WhatsNewWindow.ShowFor(this, "Nova Commander", info, WhatsNewLook, _vm.Updates.Feed);
+    }
+
+    /// <summary>Help -> What's new: the release notes of the running version, any time</summary>
+    public void ShowReleaseNotes()
+    {
+        if (ReleaseNotes.ForCurrentVersion() is { } info)
+        {
+            WhatsNewWindow.ShowFor(this, "Nova Commander", info, WhatsNewLook, _vm.Updates.Feed);
+            return;
+        }
+        string feed = _vm.Updates.Feed.TrimEnd('/');
+        bool github = feed.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase);
+        if (Ask("What's new", $"Version {_vm.Updates.CurrentVersion}\n\nRelease notes are part of the installed version (Setup). " +
+                "This copy has none - e.g. it runs from Visual Studio." + (github ? "\n\nOpen the releases on GitHub?" : ""),
+                0, github ? 1 : 0, github ? new[] { "Open GitHub", "Close" } : new[] { "Close" }) == 0 && github)
+            WhatsNewWindow.OpenUrl(feed + "/releases");
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)

@@ -158,7 +158,7 @@ public partial class PreviewControl : UserControl
         TextTools.Visibility = Visibility.Visible;
         LoadAllButton.Visibility = r.Truncated && !r.IsHex ? Visibility.Visible : Visibility.Collapsed;
         MessageText.Text = "";
-        InfoText.Text += r.IsHex ? "  •  binary (hex)" : $"  •  {r.Encoding.WebName.ToUpperInvariant()}";
+        InfoText.Text += r.IsHex ? "  •  binary (hex)" : r.Note is { } note ? "  •  " + note : $"  •  {r.Encoding.WebName.ToUpperInvariant()}";
     }
 
     private async Task ShowArchiveAsync(string path, CancellationToken ct)

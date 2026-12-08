@@ -7,6 +7,7 @@ using System.Windows.Threading;
 using NovaCommander.Models;
 using NovaCommander.Mvvm;
 using NovaCommander.Services;
+using NovaCommander.Services.Arma;
 using NovaCommander.Services.Vfs;
 
 namespace NovaCommander.ViewModels;
@@ -38,6 +39,8 @@ public interface IDialogService
     (string User, string Password, bool Save)? Login(string title, string message, string user);
     void ShowSvnCommit(IReadOnlyList<string> paths, string wcRoot);
     void ShowSvnLog(string target);
+    /// <summary>Release notes of the running version ("What's new")</summary>
+    void ShowReleaseNotes();
 }
 
 public sealed class MainViewModel : ObservableObject
@@ -191,6 +194,7 @@ public sealed class MainViewModel : ObservableObject
         HistoryCommand = C(ShowHistory);
         PackCommand = A(PackAsync);
         UnpackCommand = A(UnpackAsync);
+        DebinarizeCommand = A(DebinarizeAsync);
         OpenAsArchiveCommand = C(() => { if (Active.IsLocal && Active.SelectedItem is { IsDirectory: false } i) _ = Active.OpenArchiveAsync(i.FullPath, true); });
         SplitCommand = A(SplitAsync);
         CombineCommand = A(CombineAsync);
@@ -223,6 +227,7 @@ public sealed class MainViewModel : ObservableObject
         CheckUpdatesCommand = A(() => CheckUpdatesAsync(manual: true));
         UpdateNowCommand = A(UpdateNowAsync);
         AboutCommand = C(ShowAbout);
+        WhatsNewCommand = C(() => Dialogs.ShowReleaseNotes());
         OpenLogCommand = C(OpenLog);
         ShowLogFolderCommand = C(() => { Directory.CreateDirectory(Log.Folder); _ = Active.NavigateAsync(Log.Folder); });
 
@@ -446,6 +451,7 @@ public sealed class MainViewModel : ObservableObject
     public ICommand HistoryCommand { get; }
     public ICommand PackCommand { get; }
     public ICommand UnpackCommand { get; }
+    public ICommand DebinarizeCommand { get; }
     public ICommand OpenAsArchiveCommand { get; }
     public ICommand SplitCommand { get; }
     public ICommand CombineCommand { get; }
@@ -476,6 +482,7 @@ public sealed class MainViewModel : ObservableObject
     public ICommand CheckUpdatesCommand { get; }
     public ICommand UpdateNowCommand { get; }
     public ICommand AboutCommand { get; }
+    public ICommand WhatsNewCommand { get; }
     public ICommand OpenLogCommand { get; }
     public ICommand ShowLogFolderCommand { get; }
 
@@ -555,9 +562,10 @@ public sealed class MainViewModel : ObservableObject
         new("Checksums", "Create checksums", "\uE73E", "Ctrl+Shift+H", ChecksumCreateCommand),
         new("Checksums", "Verify checksums", "\uE9D5", "Ctrl+Shift+V", ChecksumVerifyCommand),
 
-        new("Archives", "Pack (ZIP / TAR / TAR.GZ)", "\uF012", "Alt+F5", PackCommand),
+        new("Archives", "Pack (ZIP / 7Z / TAR / PBO)", "\uF012", "Alt+F5", PackCommand),
         new("Archives", "Extract", "\uF012", "Alt+F9", UnpackCommand),
         new("Archives", "Open as archive", "\uF012", "Ctrl+PgDn", OpenAsArchiveCommand),
+        new("Archives", "Debinarize Arma config (config.bin -> config.cpp, .rvmat, .sqm)", "\uE943", "", DebinarizeCommand),
 
         new("Tools", "Search all drives in the panel (file index)", "\uE721", "Ctrl+E", PanelSearchCommand),
         new("Tools", "Instant search window", "\uE721", "Ctrl+Shift+E", InstantSearchCommand),
@@ -635,6 +643,7 @@ public sealed class MainViewModel : ObservableObject
 
         new("View", "Custom tools", "\uE756", "Alt+X", CustomToolsCommand),
         new("Help", "Check for updates", "\uE895", "", CheckUpdatesCommand),
+        new("Help", "What's new", "\uE70B", "", WhatsNewCommand),
         new("Help", "About", "\uE946", "", AboutCommand),
         new("Help", "Open log", "\uE9F9", "", OpenLogCommand),
         new("Help", "Show log folder in panel", "\uE8B7", "", ShowLogFolderCommand),
@@ -2239,7 +2248,8 @@ public sealed class MainViewModel : ObservableObject
             new("ZIP with password (AES-256)" + needs7z, ".zip", ArchiveFormat.Zip, "zip", true),
             new("TAR", ".tar", ArchiveFormat.Tar, null, false),
             new("TAR.GZ", ".tar.gz", ArchiveFormat.TarGz, null, false),
-            new("TAR.BZ2", ".tar.bz2", ArchiveFormat.TarBz2, null, false)
+            new("TAR.BZ2", ".tar.bz2", ArchiveFormat.TarBz2, null, false),
+            new("PBO (Arma 3 / DayZ) - prefix from $PBOPREFIX$", ".pbo", ArchiveFormat.Pbo, null, false)
         };
         int last = Math.Clamp(Settings.LastPackFormat, 0, formats.Length - 1);
         var r = Dialogs.PromptEx("Pack", $"Pack {Describe(targets)} to:", Path.Combine(destDir, baseName + formats[last].Ext),
@@ -2260,7 +2270,7 @@ public sealed class MainViewModel : ObservableObject
         }
 
         string target = r.Value.Text.Trim().Trim('"');
-        foreach (var e in new[] { ".tar.gz", ".tar.bz2", ".zip", ".7z", ".tar", ".tgz" })
+        foreach (var e in new[] { ".tar.gz", ".tar.bz2", ".zip", ".7z", ".tar", ".tgz", ".pbo" })
             if (target.EndsWith(e, StringComparison.OrdinalIgnoreCase)) { target = target[..^e.Length]; break; }
         target = Path.GetFullPath(Path.Combine(p.CurrentPath, target + f.Ext));
         if (File.Exists(target) && Dialogs.Ask("Archive already exists", $"{target}\nOverwrite?", 1, 1, "Overwrite", "Cancel") != 0) return;
@@ -2301,6 +2311,41 @@ public sealed class MainViewModel : ObservableObject
         }
         var job = new FileJob(JobKind.Copy, $"Extracting {Describe(archives)}");
         await RunJobAsync(job, _ops.ExtractAsync(job, archives.Select(a => a.FullPath).ToList(), dest, r.Value.Check, ResolveConflictAsync, passwords));
+        RefreshBoth();
+    }
+
+    /// <summary>Binarized (raP) configs to text, next to the source: config.bin -> config.cpp, x.rvmat -> x_debin.rvmat</summary>
+    private async Task DebinarizeAsync()
+    {
+        var p = Active;
+        if (!RequireLocal(p)) return;
+        var files = p.GetTargets().Where(t => !t.IsDirectory).ToList();
+        if (files.Count == 0) return;
+        var (ok, errors) = await Task.Run(() =>
+        {
+            int count = 0;
+            var errs = new List<string>();
+            foreach (var f in files)
+            {
+                try
+                {
+                    if (new FileInfo(f.FullPath).Length > RapConfig.MaxSize) { errs.Add($"{f.Name}: too large"); continue; }
+                    var data = File.ReadAllBytes(f.FullPath);
+                    if (!RapConfig.IsRapified(data)) { errs.Add($"{f.Name}: not a binarized config"); continue; }
+                    var text = RapConfig.ToText(data);
+                    string ext = Path.GetExtension(f.Name), stem = Path.GetFileNameWithoutExtension(f.Name);
+                    string name = ext.Equals(".bin", StringComparison.OrdinalIgnoreCase) ? stem + ".cpp" : stem + "_debin" + ext;
+                    string target = Path.Combine(Path.GetDirectoryName(f.FullPath)!, name);
+                    if (File.Exists(target)) { errs.Add($"{name}: already exists - skipped"); continue; }
+                    File.WriteAllText(target, text, new System.Text.UTF8Encoding(false));
+                    count++;
+                }
+                catch (Exception ex) { errs.Add($"{f.Name}: {ex.Message}"); }
+            }
+            return (count, errs);
+        });
+        p.Notice = $"Debinarized {ok} of {files.Count} file(s)";
+        if (errors.Count > 0) Dialogs.Info("Debinarize", string.Join("\n", errors.Take(20)) + (errors.Count > 20 ? $"\n... and {errors.Count - 20} more" : ""));
         RefreshBoth();
     }
 

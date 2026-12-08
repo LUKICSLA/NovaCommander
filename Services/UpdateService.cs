@@ -69,6 +69,7 @@ public sealed class UpdateService
     {
         if (_mgr is null || _pending is null) throw new InvalidOperationException("No update is available.");
         await _mgr.DownloadUpdatesAsync(_pending, progress, ct).ConfigureAwait(false);
+        ReleaseNotes.SavePending(_pending); // shown by MainWindow after the restart into the new version
     }
 
     /// <summary>Installs the update and restarts</summary>

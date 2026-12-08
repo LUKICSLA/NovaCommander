@@ -66,7 +66,8 @@ public static class TextPreview
         return Resolve(-1);
     }
 
-    public sealed record TextResult(string Text, Encoding Encoding, bool Truncated, bool IsHex);
+    /// <summary>Note = what was converted for display (e.g. a binarized config)</summary>
+    public sealed record TextResult(string Text, Encoding Encoding, bool Truncated, bool IsHex, string? Note = null);
 
     /// <summary>Reads text (or a hex dump for binary data) up to a limit</summary>
     public static TextResult Load(string path, int codePage, long limit, CancellationToken ct)
@@ -80,6 +81,8 @@ public static class TextPreview
         long length = fs.CanSeek ? fs.Length : -1;
         var probe = new byte[length >= 0 ? (int)Math.Min(8192, length) : 8192];
         int n = fs.ReadAtLeast(probe, probe.Length, throwOnEndOfStream: false);
+        if (codePage == 0 && Arma.RapConfig.IsRapified(probe.AsSpan(0, n)) && length <= Arma.RapConfig.MaxSize)
+            return LoadRapified(fs, probe, n, length, ct);
         bool text = codePage != 0 || LooksLikeText(probe.AsSpan(0, n));
 
         var buf = new byte[length >= 0 ? (int)Math.Min(text ? limit : HexLimit, length) : (int)(text ? limit : HexLimit)];
@@ -99,6 +102,27 @@ public static class TextPreview
         int bom = enc.GetPreamble().Length;
         if (bom > 0 && !buf.AsSpan(0, Math.Min(read, bom)).SequenceEqual(enc.GetPreamble())) bom = 0;
         return new TextResult(enc.GetString(buf, bom, read - bom), enc, truncated, false);
+    }
+
+    /// <summary>Binarized Arma config (config.bin, .rvmat, mission.sqm...) as config text; hex if it can't be read</summary>
+    private static TextResult LoadRapified(Stream fs, byte[] probe, int n, long length, CancellationToken ct)
+    {
+        var ms = new MemoryStream(length > 0 ? (int)length : 1 << 16);
+        ms.Write(probe, 0, n);
+        var buf = new byte[1 << 16];
+        int r;
+        while ((r = fs.Read(buf, 0, buf.Length)) > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            ms.Write(buf, 0, r);
+            if (ms.Length > Arma.RapConfig.MaxSize) break;
+        }
+        var data = ms.ToArray();
+        try { return new TextResult(Arma.RapConfig.ToText(data), Encoding.UTF8, false, false, "binarized config, shown as text"); }
+        catch (InvalidDataException)
+        {
+            return new TextResult(Hex(data.AsSpan(0, Math.Min(data.Length, HexLimit))), Encoding.ASCII, data.Length > HexLimit, true);
+        }
     }
 
     public static string Hex(ReadOnlySpan<byte> data)

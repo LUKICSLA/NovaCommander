@@ -2,13 +2,14 @@ using System.Buffers;
 using System.Formats.Tar;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using NovaCommander.Services.Arma;
 using NovaCommander.Services.Vfs;
 using SharpCompress.Archives;
 using SharpCompress.Readers;
 
 namespace NovaCommander.Services;
 
-public enum ArchiveFormat { Zip, Tar, TarGz, TarBz2 }
+public enum ArchiveFormat { Zip, Tar, TarGz, TarBz2, Pbo }
 
 public sealed partial class FileOperationService
 {
@@ -227,17 +228,20 @@ public sealed partial class FileOperationService
     {
         job.Phase = "Scanning...";
         var entries = new List<(string Full, string Rel, bool Dir, long Len)>();
+        // a PBO of one folder holds the folder's contents (the addon root)
+        bool flat = fmt == ArchiveFormat.Pbo && sources.Count == 1;
         foreach (var s in sources)
         {
             var src = Path.TrimEndingDirectorySeparator(s);
             var name = Path.GetFileName(src);
             if (Directory.Exists(src))
             {
-                entries.Add((src, name, true, 0));
+                if (!flat) entries.Add((src, name, true, 0));
                 int prefix = src.Length + 1;
                 foreach (var e in DirectoryReader.Walk(src))
                 {
-                    entries.Add((e.FullPath, name + "/" + e.FullPath[prefix..].Replace('\\', '/'), e.IsDirectory, e.Length));
+                    var rel = e.FullPath[prefix..].Replace('\\', '/');
+                    entries.Add((e.FullPath, flat ? rel : name + "/" + rel, e.IsDirectory, e.Length));
                     if (!e.IsDirectory) { job.TotalBytes += e.Length; job.TotalFiles++; }
                 }
             }
@@ -254,7 +258,9 @@ public sealed partial class FileOperationService
         try
         {
             await using var fs = new FileStream(archive, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16);
-            if (fmt == ArchiveFormat.Zip)
+            if (fmt == ArchiveFormat.Pbo)
+                await WritePboAsync(fs, entries, job, ct).ConfigureAwait(false);
+            else if (fmt == ArchiveFormat.Zip)
             {
                 using var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: true);
                 foreach (var e in entries)
@@ -316,7 +322,43 @@ public sealed partial class FileOperationService
             try { File.Delete(archive); } catch { }
             throw;
         }
+        catch (Exception) when (fmt == ArchiveFormat.Pbo)
+        {
+            try { File.Delete(archive); } catch { } // a PBO with a broken entry would crash the game
+            throw;
+        }
     });
+
+    /// <summary>Arma 3 PBO: $PBOPREFIX$ (prefix or key=value lines) goes to the header, files stored uncompressed</summary>
+    private static async Task WritePboAsync(Stream fs, List<(string Full, string Rel, bool Dir, long Len)> entries, FileJob job, CancellationToken ct)
+    {
+        var files = entries.Where(e => !e.Dir).ToList();
+        var props = new List<KeyValuePair<string, string>>();
+        foreach (var pf in files.Where(f => PboFile.IsPrefixFile(f.Rel)).ToList())
+        {
+            if (props.Count == 0) props = PboFile.ParsePrefixFile(await File.ReadAllTextAsync(pf.Full, ct).ConfigureAwait(false));
+            files.Remove(pf);
+            Interlocked.Add(ref job.BytesDone, pf.Len);
+            Interlocked.Increment(ref job.FilesDone);
+        }
+        var big = files.FirstOrDefault(f => f.Len > uint.MaxValue);
+        if (big.Full is not null) throw new IOException($"{big.Full}: files over 4 GB can't be stored in a PBO");
+
+        var w = new PboWriter(fs);
+        w.WriteHeader(props, files.Select(f => new PboWriteEntry(f.Rel.Replace('/', '\\'), (uint)f.Len,
+            (uint)Math.Clamp(new DateTimeOffset(File.GetLastWriteTimeUtc(f.Full)).ToUnixTimeSeconds(), 0, uint.MaxValue))).ToList());
+        foreach (var f in files)
+        {
+            ct.ThrowIfCancellationRequested();
+            long start = w.Written;
+            await using (var input = new FileStream(f.Full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1, FileOptions.SequentialScan))
+                await CopyStreamAsync(input, w.Body, job, ct).ConfigureAwait(false);
+            // the header already holds the size
+            if (w.Written - start != f.Len) throw new IOException($"{f.Full}: the file changed while packing");
+            Interlocked.Increment(ref job.FilesDone);
+        }
+        w.Finish();
+    }
 
     // ======================================================================= extracting
     private static string? SafeTarget(string destRoot, string entryName)
@@ -367,6 +409,13 @@ public sealed partial class FileOperationService
             {
                 string? pw = passwords is not null && passwords.TryGetValue(archive, out var p) ? p : null;
                 await ExtractSharpAsync(job, archive, root, before, archiveLen, pw, PrepareTarget, ct).ConfigureAwait(false);
+                Interlocked.Exchange(ref job.BytesDone, before + archiveLen);
+                continue;
+            }
+
+            if (ArchiveVfs.IsPbo(archive))
+            {
+                await ExtractPboAsync(job, archive, root, before, archiveLen, PrepareTarget, ct).ConfigureAwait(false);
                 Interlocked.Exchange(ref job.BytesDone, before + archiveLen);
                 continue;
             }
@@ -570,6 +619,46 @@ public sealed partial class FileOperationService
         foreach (var d in dirs.OrderByDescending(d => d.Length))
             try { Directory.Delete(d, false); } catch (Exception ex) { job.AddError($"{d}: {ex.Message}"); }
     });
+
+    /// <summary>PBO: files plus $PBOPREFIX$ from the header (so the folder can be packed again)</summary>
+    private static async Task ExtractPboAsync(FileJob job, string archive, string root, long before, long archiveLen,
+        Func<string, string, Task<bool>> prepare, CancellationToken ct)
+    {
+        PboFile pbo;
+        try { pbo = PboFile.Read(archive); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { job.AddError($"{Path.GetFileName(archive)}: {ex.Message}"); return; }
+
+        if (pbo.Prefix is { Length: > 0 } prefix && !pbo.Entries.Any(e => PboFile.IsPrefixFile(e.Name)))
+        {
+            var t = Path.Combine(root, "$PBOPREFIX$");
+            if (await prepare(t, archive + "\\$PBOPREFIX$").ConfigureAwait(false)) await File.WriteAllTextAsync(t, prefix, ct).ConfigureAwait(false);
+        }
+        long total = Math.Max(1, pbo.Entries.Sum(e => (long)e.DataSize)), done = 0;
+        foreach (var e in pbo.Entries)
+        {
+            await job.PausePointAsync(ct).ConfigureAwait(false);
+            var target = SafeTarget(root, e.Name);
+            if (target is null) { job.AddError($"{e.Name}: unsafe path - skipped"); continue; }
+            if (await prepare(target, archive + "\\" + e.Name).ConfigureAwait(false))
+            {
+                try
+                {
+                    await using (var i = pbo.OpenEntry(e))
+                    await using (var o = File.Create(target))
+                        await i.CopyToAsync(o, StreamBuffer, ct).ConfigureAwait(false);
+                    if (e.Timestamp != 0) try { File.SetLastWriteTime(target, e.Modified); } catch { }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    TryDelete(target);
+                    job.AddError($"{e.Name}: {ex.Message}");
+                }
+            }
+            done += e.DataSize;
+            Interlocked.Exchange(ref job.BytesDone, before + (long)((double)done / total * archiveLen));
+            Interlocked.Increment(ref job.FilesDone);
+        }
+    }
 
     /// <summary>7z / RAR / compressed TAR / single .bz2 .xz .lz via SharpCompress, in archive order (fast for solid archives)</summary>
     private static async Task ExtractSharpAsync(FileJob job, string archive, string root, long before, long archiveLen, string? password,
