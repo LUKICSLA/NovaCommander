@@ -44,7 +44,7 @@
 
   <ItemGroup>
     <!-- SFTP; FTP, hashing and archives are built in -->
-    <PackageReference Include="SSH.NET" Version="2024.2.0" />
+    <PackageReference Include="SSH.NET" Version="2026.0.0" />
     <!-- 7z, RAR, bz2, xz archives -->
     <PackageReference Include="SharpCompress" Version="0.38.0" />
     <!-- Installer and auto-updates -->
