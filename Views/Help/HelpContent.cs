@@ -170,6 +170,8 @@ When a file already exists, choose to overwrite, overwrite older, or skip - once
 
 With the RAM buffer on ([Settings -> General](topic:settings#general)), files of 16 MB and more are read into memory in large blocks and written from there. Within one hard drive the buffer is filled first and then flushed, so the disk does not seek back and forth. The progress line shows how full the buffer is.
 
+There is only one buffer for the whole app: when several transfers run at the same time, only one of them uses it and the others copy the usual way, so memory use never goes above the size you set. The buffer is also made smaller when free memory is low (at least 1 GB or 15 % of RAM always stays free), and it is released about 15 seconds after the last copy.
+
 ## Clipboard
 
 **Ctrl+C** / **Ctrl+X** put the selected files on the clipboard and **Ctrl+V** pastes files copied anywhere in Windows, with progress, pause and undo. Pasting into the same folder creates `name (2).ext`. An image on the clipboard (for example a screenshot) is saved as a PNG file, text as a TXT file.

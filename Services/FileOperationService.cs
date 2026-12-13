@@ -196,13 +196,19 @@ public sealed partial class FileOperationService
             }
 
             long ramBytes = RamBufferBytes;
-            if (withProgress && ramBytes > 0 && len >= SmallFileLimit)
+            // the RAM buffer is shared by the whole app: when another transfer holds it, this one uses CopyFileEx
+            bool useRam = withProgress && ramBytes > 0 && len >= SmallFileLimit && RamBufferedCopy.TryEnter();
+            if (useRam)
             {
-                long copied = 0;
-                // deletes a half-written target itself, but keeps the existing one when the source cannot be opened
-                await RamBufferedCopy.CopyAsync(job, src, dst, len, ramBytes, PhysicalDisk.SameHardDisk(src, dst), len >= NoBufferLimit,
-                    n => { Interlocked.Add(ref copied, n); Account(n); }, ct).ConfigureAwait(false);
-                Account(len - Interlocked.Read(ref copied));
+                try
+                {
+                    long copied = 0;
+                    // deletes a half-written target itself, but keeps the existing one when the source cannot be opened
+                    await RamBufferedCopy.CopyAsync(job, src, dst, len, ramBytes, PhysicalDisk.SameHardDisk(src, dst), len >= NoBufferLimit,
+                        n => { Interlocked.Add(ref copied, n); Account(n); }, ct).ConfigureAwait(false);
+                    Account(len - Interlocked.Read(ref copied));
+                }
+                finally { RamBufferedCopy.Exit(); }
             }
             else
             {

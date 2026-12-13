@@ -36,16 +36,51 @@ internal static class RamBufferedCopy
         }
     }
 
-    // Blocks are reused between files of one job and released after a short idle time
+    // Blocks are reused between files and released after a short idle time
     private static readonly ConcurrentStack<Block> Pool = new();
-    private static readonly Timer Trim = new(_ => Pool.Clear(), null, Timeout.Infinite, Timeout.Infinite);
+    private static readonly Timer Trim = new(_ => TrimPool(), null, Timeout.Infinite, Timeout.Infinite);
+
+    // Only ONE RAM-buffered copy runs at a time in the whole process. Other transfers running at the same time
+    // ("Start now", drag & drop, several jobs) use CopyFileEx instead of allocating their own buffer,
+    // so the total RAM used never exceeds the setting.
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+
+    /// <summary>Free physical memory that must stay untouched (the larger of 1 GB and 15 % of RAM)</summary>
+    private const long MinReserve = 1L << 30;
+
+    /// <summary>Tries to take the RAM buffer for one copy; false = another copy is using it, fall back to CopyFileEx</summary>
+    public static bool TryEnter() => Gate.Wait(0);
+
+    public static void Exit() => Gate.Release();
 
     private static Block Rent() => Pool.TryPop(out var b) ? b : new Block();
 
-    private static void Return(List<Block> blocks)
+    private static void Return(List<Block> blocks, long maxBlocks)
     {
-        foreach (var b in blocks) Pool.Push(b);
+        foreach (var b in blocks)
+        {
+            if (Pool.Count < maxBlocks) Pool.Push(b); // never keep more than one buffer's worth
+        }
+        blocks.Clear();
         Trim.Change(15_000, Timeout.Infinite);
+    }
+
+    private static void TrimPool()
+    {
+        if (Pool.IsEmpty) return;
+        Pool.Clear();
+        // pinned blocks live on the pinned object heap and are freed only by a gen2 collection;
+        // without it the memory stays committed long after the copy finished
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false);
+    }
+
+    /// <summary>Blocks that fit into free physical memory right now, keeping a reserve for Windows and other apps</summary>
+    private static long AffordableBlocks()
+    {
+        if (!Win32.TryGetMemoryStatus(out long totalPhys, out long availPhys)) return long.MaxValue;
+        long reserve = Math.Max(MinReserve, totalPhys / 100 * 15);
+        long pooled = (long)Pool.Count * BlockSize; // already allocated, reusing them costs nothing
+        return Math.Max(0, (availPhys - reserve + pooled) / BlockSize);
     }
 
     /// <summary>Usable buffer size in bytes: the setting, at most a quarter of the physical memory, whole blocks</summary>
@@ -70,7 +105,14 @@ internal static class RamBufferedCopy
         var created = File.GetCreationTimeUtc(src);
         var written = File.GetLastWriteTimeUtc(src);
 
+        long maxBlocks = Math.Max(1, bufferBytes / BlockSize);
         int count = (int)Math.Max(1, (Math.Min(bufferBytes, len) + BlockSize - 1) / BlockSize);
+        long affordable = AffordableBlocks();
+        if (affordable < count)
+        {
+            Log.Info("Copy", $"RAM buffer reduced from {Format.Size((long)count * BlockSize)} to {Format.Size(Math.Max(affordable, 1) * BlockSize)}: low free memory");
+            count = (int)Math.Max(1, affordable); // at least one block, a single 8 MB block is always fine
+        }
         var blocks = new List<Block>(count);
         Interlocked.Exchange(ref job.RamBuffered, 0);
         job.RamMode = sameHardDisk ? "same HDD" : $"{PhysicalDisk.Describe(src)}→{PhysicalDisk.Describe(dst)}";
@@ -121,7 +163,7 @@ internal static class RamBufferedCopy
         {
             Interlocked.Exchange(ref job.RamCapacity, 0);
             Interlocked.Exchange(ref job.RamBuffered, 0);
-            Return(blocks);
+            Return(blocks, maxBlocks);
         }
     }
 

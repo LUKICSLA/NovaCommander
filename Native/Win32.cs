@@ -6,6 +6,34 @@ namespace NovaCommander.Native;
 /// <summary>P/Invoke only where native is faster or has no .NET equivalent</summary>
 internal static class Win32
 {
+    // ---------- Memory status (free physical RAM for the copy buffer) ----------
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX buffer);
+
+    public static bool TryGetMemoryStatus(out long totalPhys, out long availPhys)
+    {
+        var m = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+        bool ok = GlobalMemoryStatusEx(ref m);
+        totalPhys = ok ? (long)m.ullTotalPhys : 0;
+        availPhys = ok ? (long)m.ullAvailPhys : 0;
+        return ok;
+    }
+
     // ---------- Natural sort order (file2 < file10) ----------
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     public static extern int StrCmpLogicalW(string x, string y);
