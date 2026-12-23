@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nova Commander - free dual-pane file manager for Windows</title>
+  <meta name="description" content="Fast, modern dual-pane file manager for Windows 10 and 11. Instant search, archives, FTP and SFTP, Git and SVN, multi-rename, folder sync and verified copying. Free and open source, no ads, no telemetry.">
+  <link rel="canonical" href="https://lukicsla.github.io/NovaCommander/">
+  <meta name="theme-color" content="#0b0d17">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/icon-96.png">
+  <meta property="og:title" content="Nova Commander - Two panels. Zero waiting.">
+  <meta property="og:description" content="Fast, modern dual-pane file manager for Windows with instant search, archives, servers, Git and more. Free and open source.">
+  <meta property="og:image" content="https://lukicsla.github.io/NovaCommander/assets/og-image.png">
+  <meta property="og:url" content="https://lukicsla.github.io/NovaCommander/">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <script>
+    document.documentElement.classList.add("js");
+    // theme before first paint: stored choice, else the OS preference
+    try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch { }
+  </script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<svg width="0" height="0" class="defs" aria-hidden="true">
+  <symbol id="i-dir" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.500h8.500A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.500h-15A1.5 1.5 0 0 1 3 18z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></symbol>
+  <!-- the star of the app icon -->
+  <path id="nova" d="M0-31C3.5-8 8-3.5 31 0 8 3.5 3.5 8 0 31-3.5 8-8 3.5-31 0-8-3.5-3.5-8 0-31Z" vector-effect="non-scaling-stroke"/>
+</svg>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a href="#top" class="brand"><img src="assets/logo.svg" alt="" width="32" height="32"> Nova Commander</a>
+    <nav class="nav-links" aria-label="Main">
+      <a href="#features" data-i18n="nav.features">Features</a>
+      <a href="#try" data-i18n="nav.try">Try it</a>
+      <a href="#safety" data-i18n="nav.safety">Safety</a>
+      <a href="#download" class="keep" data-i18n="nav.download">Download</a>
+      <a href="https://github.com/LUKICSLA/NovaCommander" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="tools">
+      <button class="pill" id="theme" type="button" aria-label="Switch colour theme"><svg viewBox="0 0 24 24" aria-hidden="true"></svg></button>
+      <button class="pill" id="lang" type="button" aria-label="Switch language">SK</button>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- Hero and the app window share one background -->
+  <div class="stage">
+  <svg class="nova" viewBox="-700 -700 1400 1400" aria-hidden="true"><use href="#nova" transform="scale(5)"/><use href="#nova" transform="scale(7.2)"/><use href="#nova" transform="scale(9.8)"/><use href="#nova" transform="scale(12.8)"/><use href="#nova" transform="scale(16.2)"/><use href="#nova" transform="scale(20)"/></svg>
+  <section class="hero">
+    <div class="wrap hero-in">
+      <p class="badge" data-i18n="hero.eyebrow">Free and open source for Windows 10 and 11</p>
+      <h1 data-i18n="hero.title">Two panels.<br><span class="grad">Zero waiting.</span></h1>
+      <p class="lead" data-i18n="hero.lead">Nova Commander is a dual-pane file manager that stays quick in folders with 100,000 files. It finds any file while you type, opens archives and servers like folders, and shows Git changes next to your files.</p>
+      <div class="cta">
+        <a class="btn btn-primary" href="https://github.com/LUKICSLA/NovaCommander/releases/latest" data-dl><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg><span data-i18n="hero.download">Download for Windows</span></a>
+        <a class="btn btn-ghost" href="#try" data-i18n="hero.more">Try it in the browser</a>
+      </div>
+      <p class="meta"><span data-i18n="hero.meta">No ads, no telemetry, no account.</span> <span id="ver"></span></p>
+    </div>
+  </section>
+
+  <!-- The app window: features are the files on the left, the right panel is the quick view -->
+  <section id="features" class="wrap app-section">
+    <h2 class="sr" data-i18n="feat.title">What's inside</h2>
+    <div class="app">
+      <div class="titlebar" aria-hidden="true">
+        <span class="app-name"><img src="assets/logo.svg" alt="" width="26" height="26"><span><b class="grad">Nova</b> Commander</span></span>
+        <span class="palette"><span data-i18n="demo.palette">Search commands...</span><kbd>Ctrl+Shift+P</kbd></span>
+        <span class="caps"><i></i><i></i><i></i></span>
+      </div>
+      <div class="duo">
+        <div class="pane active">
+          <div class="path" aria-hidden="true"><svg><use href="#i-dir"/></svg><span data-i18n="demo.path">C:\Nova Commander\Features</span></div>
+          <div class="rows" role="tablist" aria-orientation="vertical" aria-label="Nova Commander">
+            <button class="row" role="tab" id="t-copy" aria-controls="p-copy" aria-selected="true"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.copy.t">Copy and move</span><kbd>F5</kbd></button>
+            <button class="row" role="tab" id="t-search" aria-controls="p-search" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.search.t">Instant search</span><kbd>Ctrl+E</kbd></button>
+            <button class="row" role="tab" id="t-archive" aria-controls="p-archive" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.archive.t">Archives</span><kbd>Alt+F9</kbd></button>
+            <button class="row" role="tab" id="t-net" aria-controls="p-net" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.net.t">FTP and SFTP</span><kbd>Ctrl+N</kbd></button>
+            <button class="row" role="tab" id="t-vcs" aria-controls="p-vcs" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.vcs.t">Git and SVN</span><kbd>Ctrl+Shift+K</kbd></button>
+            <button class="row" role="tab" id="t-rename" aria-controls="p-rename" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.rename.t">Multi-rename</span><kbd>Ctrl+M</kbd></button>
+            <button class="row" role="tab" id="t-sync" aria-controls="p-sync" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.sync.t">Sync and compare</span><kbd>Ctrl+Shift+S</kbd></button>
+            <button class="row" role="tab" id="t-space" aria-controls="p-space" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.space.t">Disk usage</span><kbd>Ctrl+Alt+U</kbd></button>
+            <button class="row" role="tab" id="t-view" aria-controls="p-view" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.view.t">Viewer and editor</span><kbd>F3</kbd></button>
+            <button class="row" role="tab" id="t-tidy" aria-controls="p-tidy" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.tidy.t">Tidy up and shelf</span><kbd>Ctrl+Alt+T</kbd></button>
+            <button class="row" role="tab" id="t-arma" aria-controls="p-arma" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-dir"/></svg><span data-i18n="f.arma.t">Arma 3 tools</span><kbd>PBO</kbd></button>
+          </div>
+          <p class="stat" aria-hidden="true" data-i18n="demo.stat">11 folders</p>
+        </div>
+        <div class="pane view">
+          <div class="path" aria-hidden="true"><span data-i18n="demo.view">Quick view</span><kbd>Ctrl+Q</kbd></div>
+          <div class="panels">
+            <article class="panel" role="tabpanel" id="p-copy" aria-labelledby="t-copy">
+              <h3 data-i18n="f.copy.t">Copy and move</h3>
+              <p class="when" data-i18n="f.copy.q">For when a transfer has to finish, and finish right.</p>
+              <div class="fig" data-fig="copy" aria-hidden="true"></div>
+              <ul data-i18n="f.copy.l"><li>Pause, resume and queue: big transfers wait for each other instead of fighting for the disk</li><li>Every copy can be read back from the disk and compared with the source</li><li>One file at a time within one hard drive, many at once on an SSD</li><li><kbd>Ctrl+C</kbd> and <kbd>Ctrl+V</kbd> work together with File Explorer</li></ul>
+            </article>
+            <article class="panel" role="tabpanel" id="p-search" aria-labelledby="t-search">
+              <h3 data-i18n="f.search.t">Instant search</h3>
+              <p class="when" data-i18n="f.search.q">For when you know the name but not the place.</p>
+              <div class="fig" data-fig="search" aria-hidden="true"></div>
+              <ul data-i18n="f.search.l"><li>Results from all drives while you type, right in the panel</li><li>Filters such as <code>ext:jpg,png</code>, <code>size:&gt;100M</code> or <code>modified:&lt;7d</code></li><li>Results are ordinary files: copy, rename, pack or delete them there</li><li>Save a search as a smart folder that is always up to date</li></ul>
+            </article>
+            <article class="panel" role="tabpanel" id="p-archive" aria-labelledby="t-archive">
+              <h3 data-i18n="f.archive.t">Archives</h3>
+              <p class="when" data-i18n="f.archive.q">For when you need one file out of a big archive.</p>
+              <div class="fig" data-fig="archive" aria-hidden="true"></div>
+              <ul data-i18n="f.archive.l"><li>ZIP, 7Z, RAR, TAR and more open like folders with <kbd>Enter</kbd></li><li>ZIP, 7Z and PBO can be changed in place: add, rename, delete, edit</li><li>Pack to ZIP, TAR, PBO or 7Z, with a password if you want</li><li>An archive is replaced only when the new one is complete</li></ul>
+            </article>
+            <article class="panel" role="tabpanel" id="p-net" aria-labelledby="t-net">
+              <h3 data-i18n="f.net.t">FTP and SFTP</h3>
+              <p class="when" data-i18n="f.net.q">For when half of your files live on a server.</p>
+              <div class="fig" data-fig="net" aria-hidden="true"></div>
+              <ul data-i18n="f.net.l"><li>A server opens in a panel and works like a local folder</li><li><kbd>F4</kbd> edits a file on the server and offers to upload the change</li><li>Password or private key, and the server key is remembered</li><li>Saved passwords are encrypted for your Windows account</li></ul>
+            </article>
+            <article class="panel" role="tabpanel" id="p-vcs" aria-labelledby="t-vcs">
+              <h3 data-i18n="f.vcs.t">Git and SVN</h3>
+              <p class="when" data-i18n="f.vcs.q">For when you want to see what changed before you commit.</p>
+              <div class="fig" data-fig="vcs" aria-hidden="true"></div>
+              <ul data-i18n="f.vcs.l"><li>Status of every file in its own column, branch in the status bar</li><li>Commit, pull, fetch, stage and switch branch from the panel</li><li>SVN log, conflicts and comparison with BASE</li><li>All changed files of the repository in one list</li></ul>
+            </article>
+            <article class="panel" role="tabpanel" id="p-rename" aria-labelledby="t-rename">
+              <h3 data-i18n="f.rename.t">Multi-rename</h3>
+              <p class="when" data-i18n="f.rename.q">For when a folder is full of names like IMG_4127.</p>
+              <div class="fig" data-fig="rename" aria-hidden="true"></div>
+              <ul data-i18n="f.rename.l"><li>Name masks, counters, dates and letter case</li><li>Search and replace, also with regular expressions</li><li>Live preview that warns about name clashes</li><li>The whole rename can be undone</li></ul>
+            </article>
+            <article class="panel" role="tabpanel" id="p-sync" aria-labelledby="t-sync">
+              <h3 data-i18n="f.sync.t">Sync and compare</h3>
+              <p class="when" data-i18n="f.sync.q">For when two folders should be the same and are not.</p>
+              <div class="fig" data-fig="sync" aria-hidden="true"></div>
+              <ul data-i18n="f.sync.l"><li>Compare by date and size, or by content</li><li>Change the direction of any file with a click</li><li>Text differences side by side, binary files byte by byte</li><li>Checksums from CRC32 to SHA-512 and xxHash64, created and verified</li></ul>
+            </article>
+            <article class="panel" role="tabpanel" id="p-space" aria-labelledby="t-space">
+              <h3 data-i18n="f.space.t">Disk usage</h3>
+              <p class="when" data-i18n="f.space.q">For when the drive is full and nobody knows why.</p>
+              <div class="fig" data-fig="space" aria-hidden="true"></div>
+              <ul data-i18n="f.space.l"><li>Folder sizes shown as soon as you open a folder</li><li>Largest and recently changed files below any folder</li><li>Duplicates found in seconds, the oldest copy stays unselected</li><li>Empty folders listed and ready to delete</li></ul>
+            </article>
+            <article class="panel" role="tabpanel" id="p-view" aria-labelledby="t-view">
+              <h3 data-i18n="f.view.t">Viewer and editor</h3>
+              <p class="when" data-i18n="f.view.q">For when you just need to look inside.</p>
+              <div class="fig" data-fig="view" aria-hidden="true"></div>
+              <ul data-i18n="f.view.l"><li>Images, video, PDF and Office previews, hex for the rest</li><li>Highlighting for C#, JSON, Python, SQL, SQF and more</li><li>Quick view follows the cursor in the other panel</li><li>The built-in editor keeps the original encoding</li></ul>
+            </article>
+            <article class="panel" role="tabpanel" id="p-tidy" aria-labelledby="t-tidy">
+              <h3 data-i18n="f.tidy.t">Tidy up and shelf</h3>
+              <p class="when" data-i18n="f.tidy.q">For when Downloads got out of hand.</p>
+              <div class="fig" data-fig="tidy" aria-hidden="true"></div>
+              <ul data-i18n="f.tidy.l"><li>Loose files sorted by type, by month or by extension</li><li>A summary first, and <kbd>Ctrl+Z</kbd> puts everything back</li><li>The shelf collects files from many folders for one copy</li><li>Workspaces remember the tabs of both panels</li></ul>
+            </article>
+            <article class="panel" role="tabpanel" id="p-arma" aria-labelledby="t-arma">
+              <h3 data-i18n="f.arma.t">Arma 3 tools</h3>
+              <p class="when" data-i18n="f.arma.q">For when you make mods or missions.</p>
+              <div class="fig" data-fig="arma" aria-hidden="true"></div>
+              <ul data-i18n="f.arma.l"><li>PBO files open like folders and pack again with their prefix</li><li>Binarized configs shown as readable text</li><li>PAA textures, signing and keys with the free Arma 3 Tools</li><li>SQF highlighting in the viewer and the editor</li></ul>
+            </article>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="under">
+      <button type="button" class="tour" id="tour" hidden></button>
+      <p class="caption" data-i18n="demo.note">Pick a feature on the left and the other panel shows it, just like quick view in the app. The files are examples, and the app itself is in English.</p>
+    </div>
+  </section>
+  </div>
+
+  <!-- Playable panels -->
+  <section id="try" class="wrap part">
+    <div class="head">
+      <h2 data-i18n="try.title">Get a feel for the keys</h2>
+      <p class="sub" data-i18n="try.sub">These two panels work. Click into one, move with the arrow keys and copy something to the other side. Nothing here touches your real files.</p>
+    </div>
+    <div class="app play-app" id="commander">
+      <div class="duo">
+        <div class="pane" id="left">
+          <div class="path"><svg aria-hidden="true"><use href="#i-dir"/></svg><span></span></div>
+          <div class="list" role="listbox" tabindex="0" aria-multiselectable="true"></div>
+          <p class="stat"></p>
+        </div>
+        <div class="pane" id="right">
+          <div class="path"><svg aria-hidden="true"><use href="#i-dir"/></svg><span></span></div>
+          <div class="list" role="listbox" tabindex="0" aria-multiselectable="true"></div>
+          <p class="stat"></p>
+        </div>
+      </div>
+      <div class="job"><div><b id="job-t"></b><span id="job-s" role="status"></span></div><div class="track"><i id="job-b"></i></div></div>
+      <div class="fkeys">
+        <button type="button" data-cmd="open"><kbd>Enter</kbd><span data-i18n="k.open">Open</span></button>
+        <button type="button" data-cmd="mark"><kbd>Space</kbd><span data-i18n="k.mark">Select</span></button>
+        <button type="button" data-cmd="copy"><kbd>F5</kbd><span data-i18n="k.copy">Copy</span></button>
+        <button type="button" data-cmd="move"><kbd>F6</kbd><span data-i18n="k.move">Move</span></button>
+        <button type="button" data-cmd="del"><kbd>F8</kbd><span data-i18n="k.del">Delete</span></button>
+        <button type="button" data-cmd="undo"><kbd>Ctrl+Z</kbd><span data-i18n="k.undo">Undo</span></button>
+      </div>
+    </div>
+    <p class="caption below" data-i18n="try.note"><kbd>Tab</kbd> switches the panel, <kbd>Backspace</kbd> goes up. While a panel has focus, <kbd>F5</kbd> copies instead of reloading the page.</p>
+  </section>
+
+  <!-- Speed -->
+  <section id="speed" class="wrap part">
+    <div class="head">
+      <h2 data-i18n="speed.title">Quick, without taking over your PC</h2>
+      <p class="sub" data-i18n="speed.sub">Copying, searching and hashing run in the background on all processor cores, so you can keep working in the panels.</p>
+    </div>
+    <dl class="tiles three">
+      <div><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><dt data-i18n="speed.ui.t">The window never freezes</dt><dd data-i18n="speed.ui">Only the rows you can see are drawn, so a folder with 100,000 files scrolls like one with ten.</dd></div>
+      <div><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5.5 13 8 4h8l2.5 9M17 16.500h.01"/></svg><dt data-i18n="speed.disk.t">It knows your drives</dt><dd data-i18n="speed.disk">Hard drives get one file at a time so they don't seek back and forth. SSDs get many files in parallel.</dd></div>
+      <div><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4M11 8v3l2 2"/></svg><dt data-i18n="speed.index.t">The index stays out of the way</dt><dd data-i18n="speed.index">It scans with low priority and waits while you copy. It needs about 80 to 100 MB of memory per million files, and you can turn it off.</dd></div>
+    </dl>
+  </section>
+
+  <!-- Safety -->
+  <section id="safety" class="wrap part">
+    <div class="head">
+      <h2 data-i18n="sec.title">Your files come first</h2>
+      <p class="sub" data-i18n="sec.sub">A file manager moves the things you can't afford to lose. Nova Commander checks its work and lets you take steps back.</p>
+    </div>
+    <div class="safe-grid">
+      <div>
+        <h3 data-i18n="sec.never">What it never does</h3>
+        <dl class="lines never">
+          <div><dt data-i18n="sec.half.t">Leave a half-written file</dt><dd data-i18n="sec.half">The editor and archive changes write a complete new file first, and only then replace the old one</dd></div>
+          <div><dt data-i18n="sec.ver.t">Trust a bad copy</dt><dd data-i18n="sec.ver">With verification on, a copy that doesn't match is removed and reported, and the source of a move is kept</dd></div>
+          <div><dt data-i18n="sec.slip.t">Extract outside the folder</dt><dd data-i18n="sec.slip">Archive entries that point outside the target folder are skipped</dd></div>
+          <div><dt data-i18n="sec.pw.t">Store readable passwords</dt><dd data-i18n="sec.pw">Saved server passwords are encrypted with Windows DPAPI for your account only</dd></div>
+        </dl>
+      </div>
+      <div>
+        <h3 data-i18n="sec.yours">What you can undo or decide</h3>
+        <dl class="lines yours">
+          <div><dt data-i18n="sec.undo.t">Undo with Ctrl+Z</dt><dd data-i18n="sec.undo">Copy, move, rename and new folder, up to 50 steps back</dd></div>
+          <div><dt data-i18n="sec.bin.t">Recycle Bin first</dt><dd data-i18n="sec.bin"><kbd>F8</kbd> moves files to the bin; permanent and secure delete have their own shortcuts</dd></div>
+          <div><dt data-i18n="sec.prev.t">See it before it happens</dt><dd data-i18n="sec.prev">Multi-rename, sync, tidy up and replace in files show the result before anything changes</dd></div>
+          <div><dt data-i18n="sec.old.t">Bring older versions back</dt><dd data-i18n="sec.old">Previous versions of a file or folder from Windows shadow copies, without administrator rights</dd></div>
+        </dl>
+      </div>
+    </div>
+    <p class="note" data-i18n="sec.note">Every finished operation is written to a log in <code>%AppData%\NovaCommander\Logs</code>. You can turn it off.</p>
+  </section>
+
+  <!-- Download -->
+  <section id="download" class="wrap part">
+    <div class="get get-grid">
+      <div>
+        <h2 data-i18n="dl.title">Get Nova Commander</h2>
+        <p data-i18n="dl.sub">Windows 10 or 11, 64-bit. Installs without admin rights, needs no .NET and updates itself.</p>
+        <a class="btn btn-primary btn-lg" href="https://github.com/LUKICSLA/NovaCommander/releases/latest" data-dl><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg><span><span data-i18n="dl.btn">Download</span> <small id="size"></small></span></a>
+        <p class="alt">
+          <a href="https://github.com/LUKICSLA/NovaCommander/releases/latest" data-zip data-i18n="dl.zip">Portable zip</a>
+          <a href="https://github.com/LUKICSLA/NovaCommander/releases" data-nightly data-i18n="dl.nightly">Nightly build</a>
+          <a href="https://github.com/LUKICSLA/NovaCommander/releases" target="_blank" rel="noopener" data-i18n="dl.all">All releases &amp; changelog</a>
+        </p>
+      </div>
+      <ol class="steps">
+        <li><b data-i18n="dl.s1.t">Run the installer</b><p data-i18n="dl.s1">Or extract the portable zip anywhere and start NovaCommander.exe.</p></li>
+        <li><b data-i18n="dl.s2.t">Get past SmartScreen</b><p data-i18n="dl.s2">The .exe isn't code-signed, so Windows may warn you. Click <em>More info</em> and then <em>Run anyway</em>.</p></li>
+        <li><b data-i18n="dl.s3.t">Press F1 when you are stuck</b><p data-i18n="dl.s3">The built-in guide opens at the topic for the window you are in. <kbd>Ctrl+Shift+P</kbd> finds any command by name.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- Good to know -->
+  <section class="wrap part">
+    <div class="head"><h2 data-i18n="know.title">Good to know</h2></div>
+    <dl class="tiles">
+      <div><dt data-i18n="know.port.t">Take it on a USB stick</dt><dd data-i18n="know.port">Put an empty file named <code>portable.txt</code> next to NovaCommander.exe. Settings and the file index then stay in a <code>Data</code> folder beside it.</dd></div>
+      <div><dt data-i18n="know.ext.t">Some features use other programs</dt><dd data-i18n="know.ext">Git, SVN and changing 7Z archives need Git for Windows, svn.exe and 7-Zip. They are found automatically once installed.</dd></div>
+      <div><dt data-i18n="know.ch.t">Stable or Nightly</dt><dd data-i18n="know.ch">Stable gets tested releases. Nightly is built every night there is something new. You can switch between them in Settings.</dd></div>
+      <div><dt data-i18n="know.me.t">A personal project</dt><dd data-i18n="know.me">Nova Commander is made by one developer and comes without warranty. Found a bug? <a href="https://github.com/LUKICSLA/NovaCommander/issues" target="_blank" rel="noopener">Open an issue on GitHub</a>.</dd></div>
+    </dl>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-inner">
+    <p>© 2026 Lukáš „LUKI“ Maár · <a href="https://github.com/LUKICSLA/NovaCommander/blob/production/LICENSE" target="_blank" rel="noopener">GPL-3.0</a></p>
+    <p>
+      <a href="https://github.com/LUKICSLA/NovaCommander" target="_blank" rel="noopener" data-i18n="foot.src">Source code</a> ·
+      <a href="https://lukicsla.github.io/Purgia/">Purgia</a> ·
+      <a href="https://lukicsla.github.io/Phrasia/">Phrasia</a> ·
+      <a href="https://ko-fi.com/lukicsla" target="_blank" rel="noopener" data-i18n="foot.kofi">Buy me a coffee ☕</a>
+    </p>
+  </div>
+</footer>
+
+<script src="script.js"></script>
+</body>
+</html>
